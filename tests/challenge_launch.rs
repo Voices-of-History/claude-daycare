@@ -9,6 +9,7 @@
 
 mod support;
 
+use daycare_runner::challenge::exclusion::OPENING_MESSAGE;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -465,7 +466,25 @@ fn an_interactive_claude_start_runs_the_printed_command_with_the_marker_and_no_t
     assert_eq!(argv[0], "--settings");
     assert_eq!(argv[1], printed["settings_file"].as_str().unwrap());
     assert!(!PathBuf::from(&argv[1]).starts_with(machine.folder()));
-    assert!(argv.contains(&"--strict-mcp-config".to_string()));
+    // Claude Code starts on the brief: the opening message is the last
+    // argument, right after `--strict-mcp-config` (no value), and the
+    // variadic `--mcp-config` holds exactly one file.
+    assert_eq!(
+        argv[2..],
+        [
+            "--mcp-config",
+            printed["mcp_config_file"].as_str().unwrap(),
+            "--strict-mcp-config",
+            OPENING_MESSAGE,
+        ]
+    );
+    // The --print line ends with the message, quoted as one word.
+    let command = printed["launch"]["command"].as_str().unwrap();
+    assert!(
+        command.ends_with(&format!(" '--strict-mcp-config' '{OPENING_MESSAGE}'")),
+        "{command}"
+    );
+    assert_eq!(command.matches(OPENING_MESSAGE).count(), 1, "{command}");
     assert_eq!(
         PathBuf::from(support::recorded_cwd(&machine.root)),
         physical(&machine.folder())
@@ -585,7 +604,21 @@ fn an_interactive_codex_start_proves_its_prompt_then_launches_and_records_a_fail
             .expect("no prompt-input run"),
     );
     assert_eq!(probe[..2], ["debug", "prompt-input"]);
-    assert_eq!(probe[2..probe.len() - 3], launch_args[4..]);
+    // The probe has the launch's switches, but not the opening message,
+    // which is the launch's last argument.
+    let last = launch_args.len() - 1;
+    assert_eq!(probe[2..probe.len() - 3], launch_args[4..last]);
+    assert_eq!(launch_args[last], OPENING_MESSAGE);
+    assert_eq!(
+        launch_args[..4],
+        [
+            "--cd",
+            result["folder"].as_str().unwrap(),
+            "--sandbox",
+            "workspace-write"
+        ]
+    );
+    assert!(!probe.iter().any(|arg| arg == OPENING_MESSAGE), "{probe:?}");
     assert_eq!(
         probe[probe.len() - 3..],
         [

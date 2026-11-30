@@ -522,6 +522,8 @@ fn an_interactive_opencode_start_checks_what_opencode_resolved_then_runs_the_pri
     assert_eq!(argv, strings(&printed["launch"]["args"]));
     assert_eq!(argv, strings(&result["launch"]["args"]));
     assert_eq!(argv, ["--pure", "--model", MODEL]);
+    // OpenCode is not given the opening message Claude Code and Codex get.
+    assert!(!argv.iter().any(|arg| arg.contains("BRIEF.md")), "{argv:?}");
     assert_eq!(
         std::fs::canonicalize(machine.recorded("call.cwd").unwrap().trim()).unwrap(),
         std::fs::canonicalize(machine.folder()).unwrap()

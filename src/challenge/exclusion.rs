@@ -77,6 +77,14 @@ pub const STRIPPED_CODEX_CHALLENGE_ENV: [&str; 4] = [
 /// seal already passes to `--disable`, so a supported Codex knows each one.
 pub const CODEX_DISABLED_FEATURES: [&str; 4] = ["memories", "hooks", "plugins", "apps"];
 
+/// What Claude Code and Codex are asked first, so a challenge window never opens on a blank prompt.
+///
+/// It is the last argument of their launch, so `--print`, `--json` and the
+/// interactive start all show and run the same command. It has no quote
+/// characters, does not start with `-`, and is one argument. OpenCode is not
+/// given it: its launch is unchanged.
+pub const OPENING_MESSAGE: &str = "Read BRIEF.md in this folder and do the challenge it describes. Put everything you want to submit in output/. When you are finished, tell me in one short paragraph what you made, then tell me to type /exit so Daycare can show me the files and ask before anything is sent.";
+
 /// The exact command for the owner to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchSpec {
@@ -344,14 +352,19 @@ pub fn claude_plan(
     );
     let (marker, entry) = input.marker();
     env_set.insert(marker, entry);
+    // `--mcp-config <configs...>` takes several values (Claude Code 2.1.258
+    // `--help`), so a prompt after its file would be read as another config
+    // file. `--strict-mcp-config` takes none: the opening message goes right
+    // after it, where it can only be the positional prompt.
     let launch = LaunchSpec {
         program: input.program.to_string(),
         args: vec![
             "--settings".into(),
             settings_file.to_string_lossy().into_owned(),
-            "--strict-mcp-config".into(),
             "--mcp-config".into(),
             mcp_config_file.to_string_lossy().into_owned(),
+            "--strict-mcp-config".into(),
+            OPENING_MESSAGE.into(),
         ],
         cwd: input.folder.to_path_buf(),
         env_set,
@@ -479,6 +492,11 @@ pub fn codex_plan(input: &PlanInput<'_>) -> Result<CodexPlan> {
         "workspace-write".into(),
     ];
     args.extend(config_args.iter().cloned());
+    // Codex's positional PROMPT starts the session with that message. Every
+    // switch before it takes exactly one value, so it cannot be swallowed.
+    // `config_args` stays without it: `codex debug prompt-input` runs with
+    // those alone.
+    args.push(OPENING_MESSAGE.into());
     Ok(CodexPlan {
         launch: LaunchSpec {
             program: input.program.to_string(),
@@ -785,6 +803,27 @@ mod tests {
         }
         assert!(!launch.env_unset.iter().any(|n| n == SESSION_MARKER_ENV));
         assert!(launch.args.contains(&"--strict-mcp-config".to_string()));
+        // The whole argv, pinned: the opening message is last, right after
+        // `--strict-mcp-config` (which takes no value), and the variadic
+        // `--mcp-config` is followed by exactly one file.
+        assert_eq!(
+            launch.args,
+            [
+                "--settings",
+                "/h/.claude-daycare/challenges/c1/claude-settings.json",
+                "--mcp-config",
+                "/h/.claude-daycare/challenges/c1/claude-mcp.json",
+                "--strict-mcp-config",
+                OPENING_MESSAGE,
+            ]
+        );
+        let at = launch
+            .args
+            .iter()
+            .position(|a| a == "--mcp-config")
+            .unwrap();
+        assert!(launch.args[at + 2].starts_with("--"), "{:?}", launch.args);
+        assert_eq!(launch.args[launch.args.len() - 2], "--strict-mcp-config");
         assert!(!launch
             .args
             .iter()
@@ -927,7 +966,9 @@ mod tests {
                 "workspace-write"
             ]
         );
-        assert_eq!(plan.launch.args[4..], plan.config_args[..]);
+        let last = plan.launch.args.len() - 1;
+        assert_eq!(plan.launch.args[4..last], plan.config_args[..]);
+        assert_eq!(plan.launch.args[last], OPENING_MESSAGE);
 
         // A parent folder's AGENTS.md is read whatever CODEX_HOME says.
         inventory.items.push(item(
