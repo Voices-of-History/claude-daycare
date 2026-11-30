@@ -98,12 +98,19 @@ pub fn resolve_id(active: &Active, id: &str) -> Result<String> {
     }
     let client = PlatformClient::new(&active.platform_url);
     let value = client.list_challenges(active.token())?;
-    pick_practice(&value).ok_or_else(|| {
-        Error::new(
-            "there is no practice challenge open right now; run `daycare-runner challenge list` \
-             to see what is open",
-        )
-    })
+    pick_practice(&value)
+        .ok_or_else(|| no_practice_error(&crate::hints::runner(), &active.platform_url))
+}
+
+/// No practice challenge is open. The computer is connected, so the owner is
+/// pointed at what is open instead of at setup again.
+fn no_practice_error(runner: &str, platform_url: &str) -> Error {
+    Error::new(format!(
+        "there is no practice challenge open right now; run `{runner} challenge list` to see \
+         what is open. This computer is connected; open challenges are also listed at \
+         {}/daycare/challenges.",
+        platform_url.trim_end_matches('/')
+    ))
 }
 
 /// The first practice (always-open) challenge in a list response, by id.
@@ -211,7 +218,8 @@ fn guard_no_managed_codex(codex_home: &Path) -> Result<()> {
         if std::fs::symlink_metadata(&path).is_ok() {
             return Err(Error::new(format!(
                 "Codex on this machine is configured by {}; Daycare cannot leave managed \
-                 configuration out of a challenge",
+                 configuration out of a challenge. Use Claude Code (`--agent claude`), or a \
+                 computer without managed Codex settings.",
                 path.display()
             )));
         }
@@ -573,6 +581,38 @@ mod tests {
         assert_eq!(pick_practice(&dated).as_deref(), Some("p-7"));
         let none = json!([{"id": "c-1", "closes_at": "2026-12-01T00:00:00Z"}]);
         assert_eq!(pick_practice(&none), None);
+    }
+
+    #[test]
+    fn no_practice_challenge_names_the_runner_and_the_open_list() {
+        let error = no_practice_error("~/.local/bin/daycare-runner", "https://example.test/");
+        assert_eq!(
+            error.message(),
+            "there is no practice challenge open right now; run `~/.local/bin/daycare-runner \
+             challenge list` to see what is open. This computer is connected; open challenges \
+             are also listed at https://example.test/daycare/challenges."
+        );
+    }
+
+    #[test]
+    fn managed_codex_points_to_claude_code() {
+        let root = crate::testdir::unique_dir("managed-codex");
+        std::fs::write(root.join("requirements.toml"), "").unwrap();
+        let error = guard_no_managed_codex(&root).unwrap_err();
+        assert!(
+            error
+                .message()
+                .starts_with("Codex on this machine is configured by "),
+            "{error}"
+        );
+        assert!(
+            error.message().ends_with(
+                " Use Claude Code (`--agent claude`), or a computer without managed Codex \
+                 settings."
+            ),
+            "{error}"
+        );
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]

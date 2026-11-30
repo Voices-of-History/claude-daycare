@@ -13,6 +13,7 @@ pub mod approval;
 pub mod challenge;
 pub mod config;
 pub mod error;
+pub mod hints;
 pub mod homecoming;
 pub mod identity;
 pub mod keep_awake;

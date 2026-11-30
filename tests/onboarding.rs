@@ -12,22 +12,27 @@ struct Machine {
     root: PathBuf,
     platform: MockPlatform,
 }
+/// The claim the mock platform grants: agent `actor-1`, named Pip.
+const CLAIM: &str = r#"{"device_token":"fixture-device","device_id":"device-1","actor_id":"actor-1","actor_name":"Pip","mcp_path":"/api/daycare/mcp"}"#;
 impl Machine {
     fn new() -> Self {
-        let root = support::scratch_dir("onboarding");
-        fs::create_dir_all(root.join("bin")).unwrap();
-        let platform = MockPlatform::start(|request| {
+        Self::with_platform(|request| {
             if request.path.ends_with("/visits") {
                 return Response::json(
                     400,
                     r#"{"error":"fixture stops before launching a worker"}"#,
                 );
             }
-            Response::json(
-                200,
-                r#"{"device_token":"fixture-device","device_id":"device-1","actor_id":"actor-1","actor_name":"Pip","mcp_path":"/api/daycare/mcp"}"#,
-            )
-        });
+            Response::json(200, CLAIM)
+        })
+    }
+    fn with_platform<F>(handler: F) -> Self
+    where
+        F: Fn(&support::RecordedRequest) -> Response + Send + 'static,
+    {
+        let root = support::scratch_dir("onboarding");
+        fs::create_dir_all(root.join("bin")).unwrap();
+        let platform = MockPlatform::start(handler);
         Self { root, platform }
     }
     fn agent(&self, name: &str, ready: bool) {
@@ -119,8 +124,22 @@ fn no_ready_agent_never_consumes_a_pairing_code() {
         let out = m.enroll(&[]);
         assert!(!out.status.success());
         let err = String::from_utf8_lossy(&out.stdout);
-        for name in ["Claude Code", "Codex", "OpenCode"] {
-            assert!(err.contains(name), "{err}");
+        // One line per onboarding agent, each with its own reason. OpenCode
+        // is installed here but is not named: onboarding offers Claude Code
+        // and Codex.
+        assert!(err.contains("No agent is ready on this computer."), "{err}");
+        let (claude, codex) = if installed {
+            (
+                "Claude Code: not signed in (run claude, then /login)",
+                "Codex: not signed in (run codex login)",
+            )
+        } else {
+            ("Claude Code: not found on PATH", "Codex: not found on PATH")
+        };
+        assert!(err.contains(claude) && err.contains(codex), "{err}");
+        assert!(err.contains("No pairing code was claimed."), "{err}");
+        for name in ["OpenCode", "opencode", "Antigravity", "agy"] {
+            assert!(!err.contains(name), "{err}");
         }
         assert!(m.platform.requests().is_empty());
         assert!(!m.root.join("daycare/config.json").exists());
@@ -504,22 +523,42 @@ fn unsupported_codex_versions_cannot_claim_a_pairing_code() {
             !out.status.success(),
             "unsupported {version} claimed a code"
         );
+        // Without --agent, the list of agents gives Codex's reason in a line.
+        let error = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            error.contains("Codex: version too old (needs 0.158.0 or newer)"),
+            "{error}"
+        );
+        // Asked for by name, Codex's own upgrade instructions are given.
+        let out = m.enroll(&["--agent", "codex"]);
+        assert!(!out.status.success());
         let error = String::from_utf8_lossy(&out.stdout);
         assert!(
             error.contains("0.158.0")
                 && error.contains("npm install -g @openai/codex@latest")
-                && error.contains("brew upgrade --cask codex"),
+                && error.contains("brew upgrade --cask codex")
+                && error.contains("No pairing code was claimed."),
             "{error}"
         );
+        assert!(!error.contains(".. No pairing"), "{error}");
         assert!(m.platform.requests().is_empty());
         assert!(!m.root.join("daycare/config.json").exists());
         assert!(!m.root.join("tokens.json").exists());
 
-        // Another ready agent may enroll, but an explicit Codex choice still fails.
+        // Another ready agent may enroll, but an explicit Codex choice still
+        // fails, and points to the agent that is ready.
         m.agent("claude", true);
         let out = m.enroll(&["--agent", "codex"]);
         assert!(!out.status.success());
-        assert!(String::from_utf8_lossy(&out.stdout).contains("upgrade Codex"));
+        let error = String::from_utf8_lossy(&out.stdout);
+        assert!(error.contains("upgrade Codex"), "{error}");
+        assert!(
+            error.contains(
+                "Claude Code is ready on this computer: add `--agent claude` to use it instead. \
+                 No pairing code was claimed."
+            ),
+            "{error}"
+        );
         assert!(m.platform.requests().is_empty());
         assert!(m.enroll(&[]).status.success());
         assert_eq!(m.config()["default_agent"], "claude");
@@ -647,4 +686,414 @@ fn rejected_identity_lists_local_alternatives_without_trying_their_credentials()
             identities
         );
     }
+}
+
+// ---- quickstart: safe to run again, and plain about what happened ----------
+
+impl Machine {
+    fn quickstart(&self, extra: &[&str]) -> Output {
+        let mut args = vec!["quickstart", "--url", &self.platform.base_url];
+        args.extend(extra);
+        self.run(&args)
+    }
+    fn file(&self, relative: &str) -> Vec<u8> {
+        fs::read(self.root.join(relative)).unwrap_or_default()
+    }
+    fn claims(&self) -> usize {
+        self.platform
+            .requests()
+            .iter()
+            .filter(|request| request.path.ends_with("/pair/claim"))
+            .count()
+    }
+}
+
+fn text(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// No fixture credential is ever printed, whatever happened.
+fn assert_no_secrets(out: &Output) {
+    let all = text(out);
+    for secret in ["fixture-device", "fixture-access", "fixture-refresh"] {
+        assert!(!all.contains(secret), "{secret} printed: {all}");
+    }
+}
+
+/// A mock that answers the first claim with Pip and every later one with
+/// `later` (a status and a body).
+fn platform_then(later: (u16, &'static str)) -> Machine {
+    let claims = std::sync::atomic::AtomicUsize::new(0);
+    Machine::with_platform(move |request| {
+        if request.path.ends_with("/pair/claim")
+            && claims.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0
+        {
+            return Response::json(later.0, later.1);
+        }
+        Response::json(200, CLAIM)
+    })
+}
+
+#[test]
+fn quickstart_says_connected_as_the_agent_and_not_the_visit_lines() {
+    let m = Machine::new();
+    m.agent("claude", true);
+    let out = m.quickstart(&["--code", "fixture-code", "--no-start"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Connecting this computer..."), "{stdout}");
+    assert!(stdout.contains("Connected as Pip."), "{stdout}");
+    assert!(
+        stdout.contains("Connected and ready. Run ")
+            && stdout.contains(" quickstart again to start."),
+        "{stdout}"
+    );
+    for absent in ["visit start", "character:", "Paired", "paired"] {
+        assert!(!stdout.contains(absent), "{absent}: {stdout}");
+    }
+    assert_eq!(m.claims(), 1);
+    assert_no_secrets(&out);
+
+    // Under --json: one result, which says a new connection was made.
+    let m = Machine::new();
+    m.agent("codex", true);
+    let out = m.quickstart(&["--code", "fixture-code", "--no-start", "--json"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["reused_pairing"], false);
+    assert_eq!(value["paired"], true);
+    assert_eq!(value["agent"], "codex");
+    assert_no_secrets(&out);
+}
+
+#[test]
+fn quickstart_again_without_a_code_keeps_the_connection() {
+    let m = Machine::new();
+    m.agent("claude", true);
+    assert!(m
+        .quickstart(&["--code", "fixture-code", "--no-start"])
+        .status
+        .success());
+    let config = m.file("daycare/config.json");
+    let out = m.quickstart(&["--no-start"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("Already connected as Pip; keeping that."),
+        "{stdout}"
+    );
+    assert_eq!(m.claims(), 1, "no second claim without a code");
+    assert_eq!(m.file("daycare/config.json"), config);
+    let out = m.quickstart(&["--no-start", "--json"]);
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["reused_pairing"], true);
+}
+
+/// The setup prompt run twice: the code is spent, the site answers 404, and
+/// the computer carries on as the agent it already has.
+#[test]
+fn quickstart_again_with_a_used_code_continues_as_the_connected_agent() {
+    let m = platform_then((404, r#"{"error":"Pairing code not found"}"#));
+    m.agent("claude", true);
+    assert!(m
+        .quickstart(&["--code", "fixture-code", "--no-start"])
+        .status
+        .success());
+    let config = m.file("daycare/config.json");
+    let identities = m.file("daycare/identities.json");
+    let tokens = m.file("tokens.json");
+
+    let out = m.quickstart(&["--code", "fixture-code", "--no-start"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(
+            "This computer is already connected as Pip. If this code is new, it connects a \
+             second agent here."
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "That code was already used or has expired, so nothing new was connected. \
+             Continuing as Pip."
+        ),
+        "{stdout}"
+    );
+    assert_eq!(m.claims(), 2, "the code was tried");
+    assert_eq!(m.file("daycare/config.json"), config);
+    assert_eq!(m.file("daycare/identities.json"), identities);
+    assert_eq!(m.file("tokens.json"), tokens);
+    assert_no_secrets(&out);
+
+    let out = m.quickstart(&["--code", "fixture-code", "--no-start", "--json"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["reused_pairing"], true);
+}
+
+/// Only a used or expired code (404) continues. Every other refusal still
+/// fails, and leaves the existing connection as it was.
+#[test]
+fn quickstart_on_a_connected_computer_fails_on_any_other_refusal() {
+    for (status, body) in [
+        (400, r#"{"error":"Invalid code"}"#),
+        (
+            409,
+            r#"{"error":"That Claude has been retired and cannot be re-paired"}"#,
+        ),
+        (410, r#"{"error":"Code expired"}"#),
+        (500, "<html><body>Internal Server Error</body></html>"),
+    ] {
+        let m = platform_then((status, body));
+        m.agent("claude", true);
+        assert!(m
+            .quickstart(&["--code", "fixture-code", "--no-start"])
+            .status
+            .success());
+        let config = m.file("daycare/config.json");
+        let out = m.quickstart(&["--code", "fixture-code", "--no-start"]);
+        assert!(!out.status.success(), "{status}: {}", text(&out));
+        assert!(
+            !text(&out).contains("Continuing as"),
+            "{status}: {}",
+            text(&out)
+        );
+        assert!(!text(&out).contains('<'), "{status}: {}", text(&out));
+        assert_eq!(m.file("daycare/config.json"), config, "{status}");
+        assert_no_secrets(&out);
+    }
+}
+
+#[test]
+fn a_second_new_code_on_a_connected_computer_connects_a_second_agent() {
+    let m = platform_then((
+        200,
+        r#"{"device_token":"fixture-device","device_id":"device-1","actor_id":"actor-2","actor_name":"Scout","mcp_path":"/api/daycare/mcp"}"#,
+    ));
+    m.agent("claude", true);
+    assert!(m
+        .quickstart(&["--code", "fixture-code", "--no-start"])
+        .status
+        .success());
+    let out = m.quickstart(&["--code", "second-code", "--no-start"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("already connected as Pip"), "{stdout}");
+    assert!(stdout.contains("Connected as Scout."), "{stdout}");
+}
+
+#[test]
+fn quickstart_without_a_code_on_a_new_computer_points_to_the_setup_prompt() {
+    let m = Machine::new();
+    m.agent("claude", true);
+    let out = m.quickstart(&[]);
+    assert!(!out.status.success());
+    let all = text(&out);
+    assert!(
+        all.contains(&format!(
+            "This computer is not connected yet. Copy the setup prompt from {}/daycare (it \
+             carries a one-time code) and paste it into your agent, or pass --code.",
+            m.platform.base_url
+        )),
+        "{all}"
+    );
+    assert!(!all.contains("/start"), "{all}");
+    assert!(m.platform.requests().is_empty());
+}
+
+#[test]
+fn a_refused_code_on_a_new_computer_says_to_get_a_fresh_prompt() {
+    let m =
+        Machine::with_platform(|_| Response::json(404, r#"{"error":"Pairing code not found"}"#));
+    m.agent("claude", true);
+    let out = m.quickstart(&["--code", "fixture-code", "--no-start"]);
+    assert!(!out.status.success());
+    let all = text(&out);
+    assert!(
+        all.contains(
+            "Setup codes work once and expire after 10 minutes. Copy a fresh setup prompt from \
+             https://claudedaycare.com/daycare."
+        ),
+        "{all}"
+    );
+    assert!(!all.contains("Continuing as"), "{all}");
+    assert!(!m.root.join("daycare/config.json").exists());
+}
+
+#[test]
+fn a_server_fault_or_no_connection_during_the_claim_is_said_in_words() {
+    let m = Machine::with_platform(|_| {
+        Response::json(502, "<!DOCTYPE html><html><body>Bad gateway</body></html>")
+    });
+    m.agent("claude", true);
+    let out = m.quickstart(&["--code", "fixture-code", "--no-start"]);
+    assert!(!out.status.success());
+    let all = text(&out);
+    assert!(
+        all.contains(
+            "pairing claim failed: Claude Daycare had a problem on its side (HTTP 502). Try \
+             again in a minute."
+        ),
+        "{all}"
+    );
+    assert!(!all.contains('<'), "{all}");
+
+    // Nothing listens on this port.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let url = format!("http://127.0.0.1:{port}");
+    let out = m.run(&[
+        "quickstart",
+        "--url",
+        &url,
+        "--code",
+        "fixture-code",
+        "--no-start",
+    ]);
+    assert!(!out.status.success());
+    let all = text(&out);
+    for expected in [
+        "pairing claim failed: could not reach Claude Daycare (",
+        "Check your internet connection and run the same command again.",
+        "The code is still good until its 10 minutes run out.",
+    ] {
+        assert!(all.contains(expected), "{expected}: {all}");
+    }
+    assert!(!m.root.join("daycare/config.json").exists());
+}
+
+#[test]
+fn plain_enroll_leads_with_the_practice_challenge() {
+    let m = Machine::new();
+    m.agent("claude", true);
+    let out = m.run(&[
+        "enroll",
+        "--url",
+        &m.platform.base_url,
+        "--code",
+        "fixture-code",
+    ]);
+    assert!(out.status.success(), "{}", text(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.starts_with(&format!("Connected to {} as Pip.\n", m.platform.base_url)),
+        "{stdout}"
+    );
+    assert!(stdout.contains("  agent id:  actor-1\n"), "{stdout}");
+    assert!(!stdout.contains("character:"), "{stdout}");
+    let next = stdout.split("Next:\n").nth(1).expect("a Next: block");
+    let lines: Vec<&str> = next.lines().collect();
+    assert_eq!(lines.len(), 3, "{next}");
+    assert!(
+        lines[0].contains("daycare-runner challenge start practice")
+            && lines[0].ends_with("# try the practice challenge"),
+        "{next}"
+    );
+    assert!(
+        lines[1].contains("daycare-runner visit start --weekly-percent 2")
+            && lines[1].ends_with("# or send it on a visit"),
+        "{next}"
+    );
+    assert!(
+        lines[2].contains("daycare-runner open") && lines[2].ends_with("# talk to it yourself"),
+        "{next}"
+    );
+    // The runner is not on this PATH, so the hints name it by its own path.
+    assert!(lines[0].trim_start().starts_with(BIN), "{next}");
+    assert_no_secrets(&out);
+
+    // OpenCode keeps today's lines: no practice challenge from here.
+    let m = Machine::new();
+    m.agent("opencode", true);
+    let out = m.run(&[
+        "enroll",
+        "--url",
+        &m.platform.base_url,
+        "--code",
+        "fixture-code",
+    ]);
+    assert!(out.status.success(), "{}", text(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("challenge start practice"), "{stdout}");
+    assert!(
+        stdout.contains("visit start --tokens 300000 --model provider/model"),
+        "{stdout}"
+    );
+}
+
+/// The reasons the owner sees for the agents the site offers, end to end.
+/// The mapping itself is unit-tested in `main.rs`.
+#[test]
+fn the_owner_is_told_which_agent_and_what_is_wrong() {
+    let claude = |m: &Machine, auth: &str, status: u8| {
+        support::testdir::write_executable(
+            &m.root.join("bin/claude"),
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 2.1.258; exit 0; fi\nprintf '%s\\n' '{auth}'\nexit {status}\n"
+            ),
+        );
+    };
+    for (auth, status, expected) in [
+        (
+            r#"{"loggedIn":false}"#,
+            1,
+            "Claude Code is installed but not signed in.",
+        ),
+        (
+            r#"{"loggedIn":true,"subscriptionType":"team"}"#,
+            0,
+            "Claude Code is signed in to a `team` account.",
+        ),
+        (
+            r#"{"loggedIn":true}"#,
+            0,
+            "Claude Code is signed in, but not with a Pro or Max subscription",
+        ),
+        ("", 1, "Could not read Claude Code's sign-in"),
+    ] {
+        let m = Machine::new();
+        claude(&m, auth, status);
+        let out = m.enroll(&["--agent", "claude"]);
+        assert!(!out.status.success());
+        let all = text(&out);
+        assert!(all.contains(expected), "{auth}: {all}");
+        assert!(all.contains("No pairing code was claimed."), "{all}");
+        for name in ["OpenCode", "Antigravity", "opencode", "agy"] {
+            assert!(!all.contains(name), "{auth}: {all}");
+        }
+        assert!(m.platform.requests().is_empty());
+    }
+
+    // Codex with an API key, while Claude Code is ready.
+    let m = Machine::new();
+    m.agent("claude", true);
+    m.agent("codex", true);
+    fs::write(
+        m.root.join(".codex/auth.json"),
+        r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture-access"}"#,
+    )
+    .unwrap();
+    let out = m.enroll(&["--agent", "codex"]);
+    assert!(!out.status.success());
+    let all = text(&out);
+    assert!(all.contains("Codex is signed in with an API key."), "{all}");
+    assert!(
+        all.contains("add `--agent claude` to use it instead"),
+        "{all}"
+    );
+    assert_no_secrets(&out);
+    assert!(m.platform.requests().is_empty());
+
+    // No codex at all.
+    let m = Machine::new();
+    let out = m.enroll(&["--agent", "codex"]);
+    assert!(text(&out).contains("Codex (`codex`) was not found on this computer's PATH."));
 }

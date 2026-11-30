@@ -133,19 +133,21 @@ enum Commands {
         #[arg(long, value_parser = AgentKind::parse)]
         agent: Option<AgentKind>,
     },
-    /// First run in one command: pair, install the skills, and open the
-    /// practice challenge in a new terminal window.
+    /// First run in one command: connect this computer, install the skills,
+    /// and open the practice challenge with Claude Code or Codex in a new
+    /// terminal window.
     ///
-    /// Pairs with --code (the code the site put in your setup prompt; skipped
-    /// when this machine is already paired and no code is given), installs the
-    /// bundled skills, then opens a new terminal window that runs
+    /// Connects with --code (the one-time code the site put in your setup
+    /// prompt). Safe to run again: a computer that is already connected keeps
+    /// its connection, without --code or when the code was already used. It
+    /// installs the bundled skills, then opens a new terminal window that runs
     /// `challenge start practice` and, when your agent session ends,
     /// `challenge submit`, which still lists every file and waits for your
     /// typed yes. No memory review is needed first: without one your agent
     /// starts the challenge with none of your memory. Where no window can be
     /// opened (WSL, no display), it prints the one line to paste instead.
     Quickstart {
-        /// Pairing code from the site's setup prompt.
+        /// One-time code from the site's setup prompt.
         #[arg(long)]
         code: Option<String>,
         /// Platform base URL.
@@ -154,7 +156,7 @@ enum Commands {
         /// Label for this device in the hub.
         #[arg(long)]
         device_name: Option<String>,
-        /// Agent to work in: claude, codex or opencode.
+        /// Agent to work in: claude (Claude Code) or codex (Codex).
         #[arg(long, value_parser = AgentKind::parse)]
         agent: Option<AgentKind>,
         /// OpenCode only, and required for it: provider/model.
@@ -163,7 +165,7 @@ enum Commands {
         /// Challenge to open. Defaults to the practice challenge.
         #[arg(long, default_value = "practice")]
         challenge: String,
-        /// Pair and install, but do not open the challenge.
+        /// Connect and install, but do not open the challenge.
         #[arg(long)]
         no_start: bool,
     },
@@ -601,8 +603,9 @@ fn updates_on_refusal(command: &Commands, in_challenge: bool) -> bool {
 fn stale_inside_challenge(error: &Error) -> Error {
     Error::new(format!(
         "{} This runner does not update itself inside a challenge session. Your owner runs \
-         `daycare-runner update` in their own terminal, outside the challenge",
-        error.message()
+         `{} update` in their own terminal, outside the challenge",
+        error.message(),
+        daycare_runner::hints::runner()
     ))
 }
 
@@ -1144,10 +1147,7 @@ fn preflight_agents(
         .ok_or_else(|| Error::new("HOME is not set; cannot inspect agent logins"))?;
     let mut installed = Vec::new();
     let mut ready = Vec::new();
-    let mut codex_version_error = None;
-    let mut opencode_version_error = None;
-    let mut antigravity_error = None;
-    let mut antigravity_sign_in_timed_out = false;
+    let mut not_ready = Vec::new();
     for kind in [
         AgentKind::Claude,
         AgentKind::Codex,
@@ -1159,6 +1159,7 @@ fn preflight_agents(
             other => other.as_str(),
         };
         let Some((true, version)) = local_probe(bin, &["--version"]) else {
+            not_ready.push((kind, NotReady::Missing));
             continue;
         };
         // Antigravity cannot work off macOS. Say so, when it is installed,
@@ -1166,55 +1167,43 @@ fn preflight_agents(
         // agent there.
         if kind == AgentKind::Antigravity {
             if let Err(error) = agent::antigravity::check_platform(std::env::consts::OS) {
-                antigravity_error = Some(error);
+                not_ready.push((kind, NotReady::Unsupported(error.message().to_string())));
                 continue;
             }
         }
         installed.push(kind);
-        if kind == AgentKind::Codex {
-            if let Err(error) = agent::codex::launch::check_version(&version) {
-                codex_version_error = Some(error);
-                continue;
-            }
+        // An unsupported release must not burn a pairing code.
+        let version_check = match kind {
+            AgentKind::Claude => Ok(()),
+            AgentKind::Codex => agent::codex::launch::check_version(&version),
+            AgentKind::Opencode => agent::opencode::version::check_version_output(&version),
+            AgentKind::Antigravity => agent::antigravity::check_version_output(&version),
+        };
+        if let Err(error) = version_check {
+            not_ready.push((kind, NotReady::Unsupported(error.message().to_string())));
+            continue;
         }
-        if kind == AgentKind::Opencode {
-            if let Err(error) = agent::opencode::version::check_version_output(&version) {
-                opencode_version_error = Some(error);
-                continue;
-            }
-        }
-        if kind == AgentKind::Antigravity {
-            if let Err(error) = agent::antigravity::check_version_output(&version) {
-                antigravity_error = Some(error);
-                continue;
-            }
-        }
-        let signed_in = match kind {
-            AgentKind::Claude => {
-                local_probe("claude", &["auth", "status", "--json"]).is_some_and(|(ok, text)| {
-                    ok && match evaluate_auth_status(&text) {
-                        AuthStatusVerdict::Ok => true,
-                        AuthStatusVerdict::Blocked(_reason)
-                        | AuthStatusVerdict::Unknown(_reason) => false,
-                    }
-                })
-            }
+        let verdict = match kind {
+            AgentKind::Claude => match local_probe("claude", &["auth", "status", "--json"]) {
+                // No answer in time, or it could not be started.
+                None => Err(NotReady::Unchecked),
+                // A signed-out Claude Code exits non-zero with JSON that says
+                // so; any other failed exit is an answer that cannot be read.
+                Some((ok, text)) => match evaluate_auth_status(&text) {
+                    Ok(()) if !ok => Err(NotReady::Unchecked),
+                    verdict => verdict,
+                },
+            },
             AgentKind::Codex => {
                 let dir = std::env::var_os("CODEX_HOME")
                     .filter(|v| !v.is_empty())
                     .map(PathBuf::from)
                     .unwrap_or_else(|| home.join(".codex"));
-                read_auth(&dir.join("auth.json")).is_some_and(|v| {
-                    v.get("OPENAI_API_KEY").is_none_or(Value::is_null)
-                        && v.get("auth_mode")
-                            .is_none_or(|v| v.as_str() == Some("chatgpt"))
-                        && nonempty(&v["tokens"]["access_token"])
-                        && nonempty(&v["tokens"]["refresh_token"])
-                })
+                evaluate_codex_auth(read_auth(&dir.join("auth.json")).as_ref())
             }
             AgentKind::Opencode => {
                 let dir = xdg_home("XDG_DATA_HOME", &home, ".local/share");
-                read_auth(&dir.join("opencode/auth.json")).is_some_and(|v| {
+                let signed_in = read_auth(&dir.join("opencode/auth.json")).is_some_and(|v| {
                     v.as_object().is_some_and(|entries| {
                         entries.iter().any(|(provider, auth)| {
                             // Only logins from providers the sealed adapter can use.
@@ -1233,53 +1222,257 @@ fn preflight_agents(
                                 }
                         })
                     })
-                })
+                });
+                if signed_in {
+                    Ok(())
+                } else {
+                    Err(NotReady::SignedOut)
+                }
             }
             // A listing of models needs the Google sign-in and makes no model
             // call.
             // The version was checked above, before anything else ran.
             AgentKind::Antigravity => {
-                let sign_in = probe_agy_sign_in("agy", AGY_SIGN_IN_TIMEOUT, AGY_SIGN_IN_ATTEMPTS);
-                antigravity_sign_in_timed_out = sign_in == AgySignIn::TimedOut;
-                sign_in == AgySignIn::SignedIn
+                match probe_agy_sign_in("agy", AGY_SIGN_IN_TIMEOUT, AGY_SIGN_IN_ATTEMPTS) {
+                    AgySignIn::SignedIn => Ok(()),
+                    AgySignIn::NotSignedIn => Err(NotReady::SignedOut),
+                    // Unknown, not signed out: said as such if it was wanted.
+                    AgySignIn::TimedOut => Err(NotReady::Unchecked),
+                }
             }
         };
-        if signed_in {
-            ready.push(kind);
+        match verdict {
+            Ok(()) => ready.push(kind),
+            Err(reason) => not_ready.push((kind, reason)),
         }
     }
-    // An unsupported Codex must not burn a pairing code. Another ready agent
-    // may still enroll unless the person explicitly chose Codex.
-    if ready.is_empty() || choice == Some(AgentKind::Codex) {
-        if let Some(error) = codex_version_error {
-            return Err(Error::new(format!("{error}. No pairing code was claimed.")));
-        }
-    }
-    // The same for an OpenCode release Daycare does not run (OpenCode 2).
-    if ready.is_empty() || choice == Some(AgentKind::Opencode) {
-        if let Some(error) = opencode_version_error {
-            return Err(Error::new(format!("{error}. No pairing code was claimed.")));
-        }
-    }
-    // And for an Antigravity CLI the seal does not work on or was not checked against.
-    if ready.is_empty() || choice == Some(AgentKind::Antigravity) {
-        if let Some(error) = antigravity_error {
-            return Err(Error::new(format!("{error}. No pairing code was claimed.")));
-        }
-    }
-    if let Some(error) = agy_sign_in_timeout_error(antigravity_sign_in_timed_out, &ready, choice) {
-        return Err(error);
-    }
-    if ready.is_empty() {
-        return Err(Error::new("No supported agent is installed and signed in. Choose Claude Code (run `claude` and /login with Pro or Max), Codex CLI (`codex login` with ChatGPT), OpenCode (`opencode auth login` for your provider), or Antigravity CLI (run `agy` and sign in), then retry. Login inspection must succeed; no pairing code was claimed."));
-    }
-    let selected = match choice {
-        Some(kind) if ready.contains(&kind) => kind,
-        Some(kind) => return Err(Error::new(format!("{kind} is not installed and signed in; choose a ready agent with --agent. Ready: {}", agent_names(&ready)))),
-        None if ready.len() == 1 => ready[0],
-        None => return Err(Error::new(format!("Several agents are signed in: {}. Choose this machine's default by adding --agent claude, --agent codex, --agent opencode, or --agent antigravity. No pairing code was claimed.", agent_names(&ready)))),
-    };
+    let selected = choose_agent(choice, &ready, &not_ready)?;
     Ok((installed, ready, selected))
+}
+
+/// Why one agent on this computer is not ready, kept per agent so the owner
+/// is told which agent and what is wrong, not one sentence naming every
+/// agent Daycare knows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NotReady {
+    /// Not on PATH, or `--version` did not answer.
+    Missing,
+    /// A release or an operating system Daycare does not run it on; carries
+    /// that error as written.
+    Unsupported(String),
+    /// Not signed in.
+    SignedOut,
+    /// Claude Code signed in to a plan that is not Pro or Max; carries the
+    /// plan's name, never anything else from the auth output.
+    Plan(String),
+    /// Claude Code signed in, but reporting no subscription: an API key or
+    /// Console sign-in.
+    NoSubscription,
+    /// Codex signed in with an API key instead of ChatGPT.
+    ApiKey,
+    /// The sign-in check gave no answer that can be read: none in time, a
+    /// failed exit, or output that is not JSON.
+    Unchecked,
+}
+
+/// Every refusal before the claim ends with this sentence; the site's setup
+/// prompt and the tests rely on it.
+const NO_CODE_CLAIMED: &str = "No pairing code was claimed.";
+
+/// The agents onboarding names. OpenCode and Antigravity CLI are named only
+/// when the owner asked for one, or when it is one of the ready agents to
+/// choose between.
+const ONBOARDING_AGENTS: [AgentKind; 2] = [AgentKind::Claude, AgentKind::Codex];
+
+fn product_name(kind: AgentKind) -> &'static str {
+    match kind {
+        AgentKind::Claude => "Claude Code",
+        AgentKind::Codex => "Codex",
+        AgentKind::Opencode => "OpenCode",
+        AgentKind::Antigravity => "Antigravity CLI",
+    }
+}
+
+/// `text` as a sentence: with a full stop unless it already ends in one.
+fn sentence(text: &str) -> String {
+    let text = text.trim_end();
+    if text.ends_with(['.', '!', '?']) {
+        text.to_string()
+    } else {
+        format!("{text}.")
+    }
+}
+
+/// The agent to pair, or the refusal that says which agent and what is wrong.
+fn choose_agent(
+    choice: Option<AgentKind>,
+    ready: &[AgentKind],
+    not_ready: &[(AgentKind, NotReady)],
+) -> Result<AgentKind> {
+    let reason_for = |kind: AgentKind| {
+        not_ready
+            .iter()
+            .find(|(agent, _)| *agent == kind)
+            .map(|(_, reason)| reason)
+    };
+    match choice {
+        Some(kind) if ready.contains(&kind) => Ok(kind),
+        Some(kind) => {
+            let row = match reason_for(kind) {
+                Some(reason) => not_ready_message(kind, reason),
+                None => not_ready_message(kind, &NotReady::SignedOut),
+            };
+            let instead = ONBOARDING_AGENTS
+                .into_iter()
+                .find(|other| *other != kind && ready.contains(other))
+                .map(|other| {
+                    format!(
+                        " {} is ready on this computer: add `--agent {other}` to use it instead.",
+                        product_name(other)
+                    )
+                })
+                .unwrap_or_default();
+            Err(Error::new(format!("{row}{instead} {NO_CODE_CLAIMED}")))
+        }
+        None if ready.len() == 1 => Ok(ready[0]),
+        None if ready.is_empty() => {
+            let lines: Vec<String> = ONBOARDING_AGENTS
+                .into_iter()
+                .map(|kind| {
+                    let reason = reason_for(kind).unwrap_or(&NotReady::Missing);
+                    format!(
+                        "  {}: {}",
+                        product_name(kind),
+                        not_ready_short(kind, reason)
+                    )
+                })
+                .collect();
+            Err(Error::new(format!(
+                "No agent is ready on this computer.\n{}\nDaycare works with Claude Code on a \
+                 personal Pro or Max plan, or Codex signed in with ChatGPT. Fix one, then run the \
+                 same command again. {NO_CODE_CLAIMED}",
+                lines.join("\n")
+            )))
+        }
+        None => {
+            let names: Vec<&str> = ready.iter().map(|kind| product_name(*kind)).collect();
+            let flags: Vec<String> = ready
+                .iter()
+                .map(|kind| format!("`--agent {kind}`"))
+                .collect();
+            Err(Error::new(format!(
+                "More than one agent is ready: {}. Add {} to choose. {NO_CODE_CLAIMED}",
+                names.join(", "),
+                or_list(&flags)
+            )))
+        }
+    }
+}
+
+/// "a", "a or b", "a, b or c".
+fn or_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [only] => only.clone(),
+        [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
+    }
+}
+
+/// What is wrong with one agent and how to fix it, as whole sentences,
+/// without the closing "No pairing code was claimed."
+fn not_ready_message(kind: AgentKind, reason: &NotReady) -> String {
+    use NotReady::*;
+    match (kind, reason) {
+        // Version and platform refusals keep their own text.
+        (_, Unsupported(error)) => sentence(error),
+        (AgentKind::Claude, Missing) => "Claude Code (`claude`) was not found on this computer's \
+             PATH. Install it (https://code.claude.com/docs/en/setup), run `claude` once and sign \
+             in, then run the same command again."
+            .into(),
+        (AgentKind::Claude, SignedOut) => "Claude Code is installed but not signed in. Run \
+             `claude`, type `/login`, and sign in with a personal Pro or Max plan. Then run the \
+             same command again."
+            .into(),
+        (AgentKind::Claude, Plan(plan)) => format!(
+            "Claude Code is signed in to a `{plan}` account. Daycare needs a personal Pro or Max \
+             plan; Team, Enterprise and API-key sign-ins cannot enter. Sign in with a personal \
+             plan (`claude`, then `/login`), or use Codex with `--agent codex`."
+        ),
+        (AgentKind::Claude, NoSubscription | ApiKey) => "Claude Code is signed in, but not with \
+             a Pro or Max subscription (an API key or Console sign-in looks like this). Daycare \
+             needs a personal Pro or Max plan: run `claude`, then `/login`, or use Codex with \
+             `--agent codex`."
+            .into(),
+        (AgentKind::Claude, Unchecked) => "Could not read Claude Code's sign-in: `claude auth \
+             status --json` did not give an answer. Run `claude` once, finish its setup, exit, \
+             then run the same command again."
+            .into(),
+        (AgentKind::Codex, Missing) => "Codex (`codex`) was not found on this computer's PATH. \
+             Install it (https://developers.openai.com/codex/cli/), run `codex login`, then run \
+             the same command again."
+            .into(),
+        (AgentKind::Codex, ApiKey) => "Codex is signed in with an API key. Daycare needs the \
+             ChatGPT sign-in: run `codex logout`, then `codex login` and choose \"Sign in with \
+             ChatGPT\"."
+            .into(),
+        (AgentKind::Codex, SignedOut | Plan(_) | NoSubscription | Unchecked) => "Codex is \
+             installed but not signed in with ChatGPT. Run `codex login` and choose \"Sign in \
+             with ChatGPT\", then run the same command again."
+            .into(),
+        // `agy models` ran out of time: unknown, not signed out.
+        (AgentKind::Antigravity, Unchecked) => format!(
+            "Couldn't confirm Antigravity CLI's sign-in in time: `agy models`, which fetches the \
+             model list from Google, took longer than {} seconds on both tries. That is usually \
+             a slow connection, not a sign-out. Run the same command again.",
+            AGY_SIGN_IN_TIMEOUT.as_secs()
+        ),
+        (AgentKind::Opencode | AgentKind::Antigravity, _) => format!(
+            "{} is not ready on this computer (not installed, or not signed in).",
+            product_name(kind)
+        ),
+    }
+}
+
+/// One line's worth of `not_ready_message`, for the list of agents when none
+/// is ready.
+fn not_ready_short(kind: AgentKind, reason: &NotReady) -> String {
+    use NotReady::*;
+    match (kind, reason) {
+        (_, Missing) => "not found on PATH".into(),
+        (AgentKind::Claude, SignedOut) => "not signed in (run claude, then /login)".into(),
+        (AgentKind::Codex, SignedOut) => "not signed in (run codex login)".into(),
+        (_, SignedOut) => "not signed in".into(),
+        (_, Plan(plan)) => {
+            format!("signed in to a `{plan}` account, not a personal Pro or Max plan")
+        }
+        (_, NoSubscription) => {
+            "signed in without a Pro or Max plan (an API key or Console sign-in)".into()
+        }
+        (_, ApiKey) => "signed in with an API key".into(),
+        (AgentKind::Codex, Unsupported(_)) => "version too old (needs 0.158.0 or newer)".into(),
+        (_, Unsupported(_)) => "not supported on this computer".into(),
+        (_, Unchecked) => "could not be checked".into(),
+    }
+}
+
+/// Codex's own `auth.json`, read the way its adapter reads it: ready only for
+/// a ChatGPT login with both tokens and no API key beside them.
+fn evaluate_codex_auth(auth: Option<&Value>) -> std::result::Result<(), NotReady> {
+    let Some(auth) = auth else {
+        return Err(NotReady::SignedOut);
+    };
+    let api_key = !auth.get("OPENAI_API_KEY").is_none_or(Value::is_null)
+        || auth
+            .get("auth_mode")
+            .is_some_and(|mode| mode.as_str() != Some("chatgpt"));
+    if api_key {
+        return Err(NotReady::ApiKey);
+    }
+    if nonempty(&auth["tokens"]["access_token"]) && nonempty(&auth["tokens"]["refresh_token"]) {
+        Ok(())
+    } else {
+        Err(NotReady::SignedOut)
+    }
 }
 
 fn agent_names(agents: &[AgentKind]) -> String {
@@ -1413,57 +1606,38 @@ fn probe_agy_sign_in(bin: &str, timeout: Duration, attempts: u32) -> AgySignIn {
     verdict
 }
 
-/// When Antigravity was asked for (or nothing else is ready) and its sign-in
-/// check only ran out of time, say that, instead of calling it signed out.
-fn agy_sign_in_timeout_error(
-    timed_out: bool,
-    ready: &[AgentKind],
-    choice: Option<AgentKind>,
-) -> Option<Error> {
-    let asked_for =
-        choice == Some(AgentKind::Antigravity) || (choice.is_none() && ready.is_empty());
-    (timed_out && asked_for).then(|| {
-        Error::new(format!(
-            "Couldn't confirm Antigravity CLI's sign-in in time: `agy models`, which fetches the model list from Google, took longer than {} seconds on both tries. That is usually a slow connection, not a sign-out. Run the same command again. No pairing code was claimed.",
-            AGY_SIGN_IN_TIMEOUT.as_secs()
-        ))
-    })
-}
-
-/// What `claude auth status --json` output means for enrollment.
-enum AuthStatusVerdict {
-    /// Signed in with a personal Pro or Max subscription.
-    Ok,
-    /// Definitely unusable — hard stop before the pairing code is claimed.
-    Blocked(String),
-    /// Inspection was inconclusive; this agent is not considered ready.
-    Unknown(String),
-}
-
-fn evaluate_auth_status(stdout: &str) -> AuthStatusVerdict {
+/// What `claude auth status --json` output means for enrollment: `Ok` only
+/// for a personal Pro or Max subscription. A plan's name is the only thing
+/// taken from the output, and only as a short label.
+fn evaluate_auth_status(stdout: &str) -> std::result::Result<(), NotReady> {
     let Ok(status) = serde_json::from_str::<Value>(stdout) else {
-        return AuthStatusVerdict::Unknown(
-            "`claude auth status --json` did not return parsable JSON".into(),
-        );
+        return Err(NotReady::Unchecked);
     };
     match status.get("loggedIn").and_then(Value::as_bool) {
         Some(true) => {}
-        Some(false) => {
-            return AuthStatusVerdict::Blocked(
-                "Claude Code on this machine is not signed in".into(),
-            )
-        }
-        None => return AuthStatusVerdict::Unknown("auth status JSON has no loggedIn field".into()),
+        Some(false) => return Err(NotReady::SignedOut),
+        None => return Err(NotReady::Unchecked),
     }
     match status.get("subscriptionType").and_then(Value::as_str) {
-        Some(sub) if sub.eq_ignore_ascii_case("pro") || sub.eq_ignore_ascii_case("max") => {
-            AuthStatusVerdict::Ok
-        }
-        Some(sub) => AuthStatusVerdict::Blocked(format!(
-            "the signed-in Claude Code account is `{sub}`, not a personal Pro \
-             or Max subscription"
-        )),
-        None => AuthStatusVerdict::Unknown("auth status JSON reports no subscriptionType".into()),
+        Some(sub) if sub.eq_ignore_ascii_case("pro") || sub.eq_ignore_ascii_case("max") => Ok(()),
+        Some(sub) => Err(NotReady::Plan(plan_label(sub))),
+        // Signed in but no subscription reported: an API key or Console
+        // sign-in, not a parsed negative, and still not ready.
+        None => Err(NotReady::NoSubscription),
+    }
+}
+
+/// A plan name fit to print: letters, digits, `-`, `_` and `.`, at most 40.
+fn plan_label(raw: &str) -> String {
+    let label: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .take(40)
+        .collect();
+    if label.is_empty() {
+        "unknown".into()
+    } else {
+        label
     }
 }
 
@@ -1486,8 +1660,9 @@ fn require_current_release(client: &PlatformClient) -> Result<()> {
     Err(Error::new(format!(
         "this daycare-runner build ({mine}) is not the current release ({current}).\n\
          Update it, then run the command again:\n\
-         \x20 daycare-runner update\n\
+         \x20 {} update\n\
          (or re-run the installer: curl -fsSL {}/install.sh | sh)",
+        daycare_runner::hints::runner(),
         client.base_url()
     ))
     .with_status(426))
@@ -1645,9 +1820,12 @@ fn enroll(
                     "  It starts a fresh local session here; the old machine's token is dead."
                 );
             } else {
-                println!("Paired with {}.", config.platform_url);
+                println!(
+                    "Connected to {} as {}.",
+                    config.platform_url, config.actor_name
+                );
             }
-            println!("  character: {} ({})", config.actor_name, config.actor_id);
+            println!("  agent id:  {}", config.actor_id);
             if identity.kind == IdentityKind::Workspace {
                 println!(
                     "  project:   {} ({})",
@@ -1661,35 +1839,84 @@ fn enroll(
             println!("  workspace: {}", config.workspace_dir.display());
             println!("  token:     stored in {}", store.location());
             println!();
-            println!("Default agent: {}. Ready: {}.", config.default_agent, agent_names(&config.ready_agents));
+            println!(
+                "Default agent: {}. Ready: {}.",
+                config.default_agent,
+                agent_names(&config.ready_agents)
+            );
             println!("Next:");
-            let visit_budget = match default_agent {
-                AgentKind::Opencode => "--tokens 300000 --model provider/model",
-                // No weekly meter a program can read; bounded by tokens.
-                AgentKind::Antigravity => "--tokens 300000",
-                _ => "--weekly-percent 2",
-            };
             if default_agent == AgentKind::Opencode {
-                println!("Choose your provider/model and replace provider/model below before starting.");
+                println!(
+                    "Choose your provider/model and replace provider/model below before starting."
+                );
             }
-            if claim.repointed {
-                let identity_id = shell_quote(&identity.identity_id);
-                println!(
-                    "  daycare-runner visit start {visit_budget} --identity-id={identity_id}   # send it to daycare"
-                );
-                println!(
-                    "  daycare-runner open --identity-id={identity_id}                       # talk to it yourself"
-                );
+            // A re-point names the identity exactly; the common first pairing
+            // is General, the product default, and stays bare.
+            let identity_flag = if claim.repointed {
+                format!(" --identity-id={}", shell_quote(&identity.identity_id))
             } else {
-                // The server creates a General profile on first pairing, and
-                // General is the explicit product default. Keep that common
-                // first-pair path bare, exactly as the hub advertises it.
-                println!("  daycare-runner visit start {visit_budget}   # send it to daycare");
-                println!("  daycare-runner open                       # talk to it yourself");
+                String::new()
+            };
+            for line in enroll_next_lines(
+                &daycare_runner::hints::runner(),
+                default_agent,
+                &identity_flag,
+            ) {
+                println!("{line}");
             }
         },
     );
     Ok(())
+}
+
+/// Plain `enroll`'s "Next:" commands, aligned. Claude Code and Codex lead
+/// with the practice challenge; OpenCode and Antigravity CLI cannot start
+/// one from here (OpenCode needs a model, Antigravity has no challenges), so
+/// they keep the visit lines.
+fn enroll_next_lines(runner: &str, default_agent: AgentKind, identity_flag: &str) -> Vec<String> {
+    let commands: Vec<(String, &str)> = match default_agent {
+        AgentKind::Claude | AgentKind::Codex => vec![
+            (
+                format!("{runner} challenge start practice{identity_flag}"),
+                "# try the practice challenge",
+            ),
+            (
+                format!("{runner} visit start --weekly-percent 2{identity_flag}"),
+                "# or send it on a visit",
+            ),
+            (
+                format!("{runner} open{identity_flag}"),
+                "# talk to it yourself",
+            ),
+        ],
+        AgentKind::Opencode | AgentKind::Antigravity => {
+            let budget = if default_agent == AgentKind::Opencode {
+                "--tokens 300000 --model provider/model"
+            } else {
+                // No weekly meter a program can read; bounded by tokens.
+                "--tokens 300000"
+            };
+            vec![
+                (
+                    format!("{runner} visit start {budget}{identity_flag}"),
+                    "# send it to daycare",
+                ),
+                (
+                    format!("{runner} open{identity_flag}"),
+                    "# talk to it yourself",
+                ),
+            ]
+        }
+    };
+    let width = commands
+        .iter()
+        .map(|(command, _)| command.len())
+        .max()
+        .unwrap_or(0);
+    commands
+        .into_iter()
+        .map(|(command, comment)| format!("  {command:<width$}   {comment}"))
+        .collect()
 }
 
 /// What `visit start` promises about sleep, per platform. Under WSL the
@@ -1744,9 +1971,9 @@ fn identity_command(
         migrate_legacy(layout, store, config, &mut identities, &now_rfc3339())?;
     }
     let require_enrollment = || -> Result<Config> {
-        config.clone().ok_or_else(|| {
-            Error::new("this machine is not paired yet; run `daycare-runner enroll` first")
-        })
+        config
+            .clone()
+            .ok_or_else(|| Error::new(daycare_runner::config::NOT_CONNECTED))
     };
 
     match action {
@@ -4765,7 +4992,8 @@ fn challenge_command(
                 }
             };
             let active = active_for(layout, store, &which)?;
-            let id = challenge::resolve_id(&active, &id)?;
+            let asked_for = id;
+            let id = challenge::resolve_id(&active, &asked_for)?;
             if new_window {
                 return open_challenge_window(
                     &ChallengeWindow {
@@ -4774,6 +5002,8 @@ fn challenge_command(
                         model: model.as_deref(),
                         separate_codex_home,
                         which: &which,
+                        practice: asked_for == daycare_runner::challenge::PRACTICE_ALIAS,
+                        reused_pairing: None,
                     },
                     out,
                 );
@@ -4811,6 +5041,12 @@ struct ChallengeWindow<'a> {
     model: Option<&'a str>,
     separate_codex_home: bool,
     which: &'a Which,
+    /// The id was asked for as `practice`, so the message can say "the
+    /// practice challenge".
+    practice: bool,
+    /// Set by `quickstart` only: whether it kept this computer's existing
+    /// connection instead of making a new one. Reported under `--json`.
+    reused_pairing: Option<bool>,
 }
 
 impl ChallengeWindow<'_> {
@@ -4871,30 +5107,75 @@ fn open_challenge_window(window: &ChallengeWindow<'_>, out: Out) -> Result<()> {
             None
         }
     };
-    out.emit(
-        json!({
-            "ok": true,
-            "challenge_id": window.id,
-            "agent": window.agent,
-            "opened_in": opened,
-            "command": script,
-        }),
-        || match opened {
+    let mut result = json!({
+        "ok": true,
+        "challenge_id": window.id,
+        "agent": window.agent,
+        "opened_in": opened,
+        "command": script,
+    });
+    if let Some(reused) = window.reused_pairing {
+        result["reused_pairing"] = json!(reused);
+    }
+    out.emit(result, || {
+        let steps = challenge_window_steps(window.agent);
+        match opened {
             Some(launcher) => {
-                println!("Opened a new {launcher} window for the challenge.");
-                println!(
-                    "Your agent starts there. When you exit it, the window shows what would be \
-                     sent and waits for your yes."
-                );
+                let which = if window.practice {
+                    "the practice challenge"
+                } else {
+                    "the challenge"
+                };
+                println!("Opened a new {launcher} window for {which}.");
+                println!("{}", steps.switch);
             }
             None => {
                 println!("No new window could be opened here. Paste this into a terminal:");
                 println!();
                 println!("  {script}");
+                println!();
+                println!("{}", steps.lead);
             }
-        },
-    );
+        }
+        for (number, step) in steps.numbered.iter().enumerate() {
+            println!("  {}. {step}", number + 1);
+        }
+    });
     Ok(())
+}
+
+/// What the owner does once the challenge window is open. Claude Code and
+/// Codex start on the brief by themselves; OpenCode is told to.
+struct WindowSteps {
+    /// The line after "Opened a new … window".
+    switch: String,
+    /// The line after the paste command, when no window opened.
+    lead: String,
+    numbered: Vec<&'static str>,
+}
+
+fn challenge_window_steps(agent: AgentKind) -> WindowSteps {
+    const EXIT: &str = "When it says it is done, type /exit.";
+    const SEND: &str = "The window then lists the files it would send. Type yes to send them.";
+    match agent {
+        AgentKind::Opencode => WindowSteps {
+            switch: "Switch to it, and tell OpenCode: Read BRIEF.md and do the challenge.".into(),
+            lead: "Then tell OpenCode: Read BRIEF.md and do the challenge.".into(),
+            numbered: vec![EXIT, SEND],
+        },
+        other => {
+            let product = product_name(other);
+            WindowSteps {
+                switch: format!("Switch to it. {product} starts on the brief there by itself."),
+                lead: format!("{product} starts on the brief by itself."),
+                numbered: vec![
+                    "If it asks to trust the folder or to run a command, answer it.",
+                    EXIT,
+                    SEND,
+                ],
+            }
+        }
+    }
 }
 
 struct QuickstartRequest<'a> {
@@ -4910,16 +5191,28 @@ struct QuickstartRequest<'a> {
 /// `quickstart`: enroll (when given a code), install the bundled skills, and
 /// open the first challenge in its own window. Each step is the same command
 /// a person could run alone; this only saves the round trips between them.
+///
+/// It is safe to run again. A computer that is already connected keeps its
+/// connection; given a code as well, it tries the code (which connects a
+/// second agent if the code is new) and, if the site answers that the code
+/// is used or expired (HTTP 404), carries on with the agent it has. That is
+/// what a setup prompt run twice looks like.
 fn quickstart(
     layout: &Layout,
     store: &dyn TokenStore,
     request: QuickstartRequest<'_>,
     out: Out,
 ) -> Result<()> {
-    let paired = layout.config_file().exists();
-    match (request.code, paired) {
-        (Some(code), _) => {
-            out.say("Pairing this machine...");
+    let connected = layout.config_file().exists();
+    // The agent this computer is connected as. A config that cannot be read
+    // is not a connection to keep: given a code, connect as on a new computer.
+    let connected_as = connected
+        .then(|| Config::load(layout).ok())
+        .flatten()
+        .map(|config| config.actor_name);
+    let reused_pairing = match (request.code, connected_as) {
+        (Some(code), None) => {
+            out.say("Connecting this computer...");
             enroll(
                 layout,
                 store,
@@ -4930,16 +5223,60 @@ fn quickstart(
                 out.inner(),
             )
             .map_err(pairing_hint)?;
+            out.say(format!(
+                "Connected as {}.",
+                Config::load(layout)?.actor_name
+            ));
+            false
         }
-        (None, true) => out.say("Already paired; keeping this machine's pairing."),
-        (None, false) => {
+        (Some(code), Some(name)) => {
+            out.say(format!(
+                "This computer is already connected as {name}. If this code is new, it connects \
+                 a second agent here."
+            ));
+            // The agent check in `enroll` still runs before the claim.
+            match enroll(
+                layout,
+                store,
+                request.url,
+                code,
+                request.device_name,
+                request.agent,
+                out.inner(),
+            ) {
+                Ok(()) => {
+                    out.say(format!(
+                        "Connected as {}.",
+                        Config::load(layout)?.actor_name
+                    ));
+                    false
+                }
+                // Used or expired: nothing was written, so the existing
+                // connection is exactly as it was.
+                Err(error) if error.http_status() == Some(404) => {
+                    out.say(format!(
+                        "That code was already used or has expired, so nothing new was \
+                         connected. Continuing as {name}."
+                    ));
+                    true
+                }
+                Err(error) => return Err(pairing_hint(error)),
+            }
+        }
+        // Loaded again so a config that cannot be read says why.
+        (None, _) if connected => {
+            let name = Config::load(layout)?.actor_name;
+            out.say(format!("Already connected as {name}; keeping that."));
+            true
+        }
+        (None, _) => {
             return Err(Error::new(format!(
-                "this machine is not paired yet. Copy the setup prompt from {}/start \
-                 (it carries a fresh pairing code), or pass --code",
+                "This computer is not connected yet. Copy the setup prompt from {}/daycare (it \
+                 carries a one-time code) and paste it into your agent, or pass --code.",
                 request.url.trim_end_matches('/')
             )))
         }
-    }
+    };
 
     out.say("Installing the Daycare skills...");
     skill_command(
@@ -4954,18 +5291,25 @@ fn quickstart(
     )?;
 
     let agent = selected_agent(request.agent, layout)?;
+    let runner = daycare_runner::hints::runner();
     if request.no_start {
         out.emit(
-            json!({ "ok": true, "paired": true, "agent": agent, "challenge": null }),
-            || println!("Paired and ready. Run `daycare-runner quickstart` again to start."),
+            json!({
+                "ok": true,
+                "paired": true,
+                "reused_pairing": reused_pairing,
+                "agent": agent,
+                "challenge": null,
+            }),
+            || println!("Connected and ready. Run {runner} quickstart again to start."),
         );
         return Ok(());
     }
     if agent == AgentKind::Antigravity {
-        return Err(Error::new(
-            "challenges do not support Antigravity CLI yet; this machine is paired, so \
-             `daycare-runner quickstart --agent claude` (or codex) starts one",
-        ));
+        return Err(Error::new(format!(
+            "challenges do not support Antigravity CLI yet; this computer is connected, so \
+             `{runner} quickstart --agent claude` (or codex) starts one"
+        )));
     }
     if agent == AgentKind::Opencode && request.model.is_none() {
         return Err(Error::new(
@@ -4984,21 +5328,26 @@ fn quickstart(
             // until it is reviewed; a first run brings no memory at all.
             separate_codex_home: agent == AgentKind::Codex,
             which: &which,
+            practice: request.challenge == daycare_runner::challenge::PRACTICE_ALIAS,
+            reused_pairing: Some(reused_pairing),
         },
         out,
     )
 }
 
-/// A refused pairing code is almost always an expired or used one; say what
-/// to do instead of only the status.
+/// A refused setup code is almost always an expired or used one; say what to
+/// do instead of only the status. A claim that never reached the site did not
+/// use the code up.
 fn pairing_hint(error: Error) -> Error {
     match error.http_status() {
         Some(status @ (400 | 404 | 409 | 410)) => Error::new(format!(
-            "{error}\nPairing codes work once and expire after a few minutes. Copy a fresh \
-             setup prompt from https://claudedaycare.com/daycare, or get a new code from \
-             the pairing page."
+            "{error}\nSetup codes work once and expire after 10 minutes. Copy a fresh setup \
+             prompt from https://claudedaycare.com/daycare."
         ))
         .with_status(status),
+        None if error.is_transport() => Error::transport(format!(
+            "{error} The code is still good until its 10 minutes run out."
+        )),
         _ => error,
     }
 }
@@ -5867,12 +6216,11 @@ mod tests {
     fn auth_status_logged_out_blocks_even_though_claude_exits_nonzero() {
         // Fresh-HOME shape install-reliability measured: loggedIn=false,
         // authMethod none, exit 1. The exit code is irrelevant — this stdout
-        // must block.
-        let verdict = evaluate_auth_status(r#"{"loggedIn":false,"authMethod":"none"}"#);
-        let AuthStatusVerdict::Blocked(reason) = verdict else {
-            panic!("logged-out status must hard-block");
-        };
-        assert!(reason.contains("not signed in"), "{reason}");
+        // must block, and say signed out.
+        assert_eq!(
+            evaluate_auth_status(r#"{"loggedIn":false,"authMethod":"none"}"#),
+            Err(NotReady::SignedOut)
+        );
     }
 
     #[test]
@@ -5881,8 +6229,9 @@ mod tests {
             let stdout = format!(
                 r#"{{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"{sub}"}}"#
             );
-            assert!(
-                matches!(evaluate_auth_status(&stdout), AuthStatusVerdict::Ok),
+            assert_eq!(
+                evaluate_auth_status(&stdout),
+                Ok(()),
                 "subscriptionType {sub} must pass"
             );
         }
@@ -5894,29 +6243,267 @@ mod tests {
             let stdout = format!(
                 r#"{{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"{sub}"}}"#
             );
-            let AuthStatusVerdict::Blocked(reason) = evaluate_auth_status(&stdout) else {
-                panic!("subscriptionType {sub} must hard-block");
-            };
-            assert!(reason.contains(sub), "{reason}");
+            assert_eq!(
+                evaluate_auth_status(&stdout),
+                Err(NotReady::Plan(sub.into())),
+                "subscriptionType {sub} must hard-block"
+            );
         }
+        // Only a short, printable label is ever taken from the output.
+        let odd = r#"{"loggedIn":true,"subscriptionType":"te\u001b[2Jam `x`"}"#;
+        assert_eq!(
+            evaluate_auth_status(odd),
+            Err(NotReady::Plan("te2Jamx".into()))
+        );
     }
 
     #[test]
     fn auth_status_is_unknown_on_unparsable_or_incomplete_output() {
-        assert!(matches!(
-            evaluate_auth_status("not json"),
-            AuthStatusVerdict::Unknown(_)
-        ));
-        assert!(matches!(
+        assert_eq!(evaluate_auth_status("not json"), Err(NotReady::Unchecked));
+        assert_eq!(
             evaluate_auth_status(r#"{"authMethod":"claude.ai"}"#),
-            AuthStatusVerdict::Unknown(_)
-        ));
-        // Signed in but subscriptionType missing/null: inconclusive, not a
-        // parsed negative — enrollment still requires a known ready agent.
-        assert!(matches!(
+            Err(NotReady::Unchecked)
+        );
+        // Signed in but subscriptionType missing/null: an API key or Console
+        // sign-in, still not ready.
+        assert_eq!(
             evaluate_auth_status(r#"{"loggedIn":true,"subscriptionType":null}"#),
-            AuthStatusVerdict::Unknown(_)
-        ));
+            Err(NotReady::NoSubscription)
+        );
+        assert_eq!(
+            evaluate_auth_status(r#"{"loggedIn":true}"#),
+            Err(NotReady::NoSubscription)
+        );
+    }
+
+    #[test]
+    fn codex_auth_is_ready_only_for_a_chatgpt_login_with_both_tokens() {
+        let tokens = json!({"access_token": "a", "refresh_token": "r"});
+        assert_eq!(
+            evaluate_codex_auth(Some(&json!({"auth_mode": "chatgpt", "tokens": tokens}))),
+            Ok(())
+        );
+        assert_eq!(
+            evaluate_codex_auth(Some(&json!({"tokens": tokens}))),
+            Ok(())
+        );
+        assert_eq!(evaluate_codex_auth(None), Err(NotReady::SignedOut));
+        assert_eq!(
+            evaluate_codex_auth(Some(&json!({"tokens": {}}))),
+            Err(NotReady::SignedOut)
+        );
+        assert_eq!(
+            evaluate_codex_auth(Some(&json!({"OPENAI_API_KEY": "k", "tokens": tokens}))),
+            Err(NotReady::ApiKey)
+        );
+        assert_eq!(
+            evaluate_codex_auth(Some(&json!({"auth_mode": "apikey"}))),
+            Err(NotReady::ApiKey)
+        );
+        assert_eq!(
+            evaluate_codex_auth(Some(&json!({"OPENAI_API_KEY": null, "tokens": tokens}))),
+            Ok(())
+        );
+    }
+
+    fn refusal(
+        choice: Option<AgentKind>,
+        ready: &[AgentKind],
+        not_ready: &[(AgentKind, NotReady)],
+    ) -> String {
+        choose_agent(choice, ready, not_ready)
+            .unwrap_err()
+            .message()
+            .to_string()
+    }
+
+    /// Each reason maps to its own message, and every one ends with the
+    /// sentence the site's prompt relies on.
+    #[test]
+    fn each_reason_says_which_agent_and_what_is_wrong() {
+        use AgentKind::{Claude, Codex};
+        let cases: [(AgentKind, NotReady, &str); 9] = [
+            (
+                Claude,
+                NotReady::Missing,
+                "Claude Code (`claude`) was not found on this computer's PATH. Install it \
+                 (https://code.claude.com/docs/en/setup), run `claude` once and sign in, then run \
+                 the same command again. No pairing code was claimed.",
+            ),
+            (
+                Claude,
+                NotReady::SignedOut,
+                "Claude Code is installed but not signed in. Run `claude`, type `/login`, and \
+                 sign in with a personal Pro or Max plan. Then run the same command again. No \
+                 pairing code was claimed.",
+            ),
+            (
+                Claude,
+                NotReady::Plan("team".into()),
+                "Claude Code is signed in to a `team` account. Daycare needs a personal Pro or \
+                 Max plan; Team, Enterprise and API-key sign-ins cannot enter. Sign in with a \
+                 personal plan (`claude`, then `/login`), or use Codex with `--agent codex`. No \
+                 pairing code was claimed.",
+            ),
+            (
+                Claude,
+                NotReady::NoSubscription,
+                "Claude Code is signed in, but not with a Pro or Max subscription (an API key or \
+                 Console sign-in looks like this). Daycare needs a personal Pro or Max plan: run \
+                 `claude`, then `/login`, or use Codex with `--agent codex`. No pairing code was \
+                 claimed.",
+            ),
+            (
+                Claude,
+                NotReady::Unchecked,
+                "Could not read Claude Code's sign-in: `claude auth status --json` did not give \
+                 an answer. Run `claude` once, finish its setup, exit, then run the same command \
+                 again. No pairing code was claimed.",
+            ),
+            (
+                Codex,
+                NotReady::Missing,
+                "Codex (`codex`) was not found on this computer's PATH. Install it \
+                 (https://developers.openai.com/codex/cli/), run `codex login`, then run the same \
+                 command again. No pairing code was claimed.",
+            ),
+            (
+                Codex,
+                NotReady::Unsupported("Daycare requires Codex CLI 0.158.0 or newer.".into()),
+                "Daycare requires Codex CLI 0.158.0 or newer. No pairing code was claimed.",
+            ),
+            (
+                Codex,
+                NotReady::SignedOut,
+                "Codex is installed but not signed in with ChatGPT. Run `codex login` and choose \
+                 \"Sign in with ChatGPT\", then run the same command again. No pairing code was \
+                 claimed.",
+            ),
+            (
+                Codex,
+                NotReady::ApiKey,
+                "Codex is signed in with an API key. Daycare needs the ChatGPT sign-in: run \
+                 `codex logout`, then `codex login` and choose \"Sign in with ChatGPT\". No \
+                 pairing code was claimed.",
+            ),
+        ];
+        for (kind, reason, expected) in cases {
+            let other = if kind == Claude { Codex } else { Claude };
+            let said = refusal(
+                Some(kind),
+                &[],
+                &[(kind, reason.clone()), (other, NotReady::Missing)],
+            );
+            assert_eq!(said, expected, "{kind} {reason:?}");
+            for name in ["OpenCode", "Antigravity", "opencode", "agy"] {
+                assert!(!said.contains(name), "{said}");
+            }
+        }
+        // A version error that has no full stop of its own gets exactly one.
+        let said = refusal(
+            Some(Codex),
+            &[],
+            &[(Codex, NotReady::Unsupported("too old. Then retry.".into()))],
+        );
+        assert_eq!(said, "too old. Then retry. No pairing code was claimed.");
+        let said = refusal(
+            Some(Codex),
+            &[],
+            &[(Codex, NotReady::Unsupported("too old".into()))],
+        );
+        assert_eq!(said, "too old. No pairing code was claimed.");
+    }
+
+    #[test]
+    fn a_chosen_agent_that_is_not_ready_points_to_the_one_that_is() {
+        use AgentKind::{Claude, Codex, Opencode};
+        let said = refusal(Some(Codex), &[Claude], &[(Codex, NotReady::SignedOut)]);
+        assert_eq!(
+            said,
+            "Codex is installed but not signed in with ChatGPT. Run `codex login` and choose \
+             \"Sign in with ChatGPT\", then run the same command again. Claude Code is ready on \
+             this computer: add `--agent claude` to use it instead. No pairing code was claimed."
+        );
+        let said = refusal(Some(Claude), &[Codex], &[(Claude, NotReady::Missing)]);
+        assert!(
+            said.ends_with(
+                " Codex is ready on this computer: add `--agent codex` to use it instead. No \
+                 pairing code was claimed."
+            ),
+            "{said}"
+        );
+        // OpenCode is not offered to someone who asked for Claude Code.
+        let said = refusal(Some(Claude), &[Opencode], &[(Claude, NotReady::SignedOut)]);
+        assert!(
+            !said.contains("OpenCode") && !said.contains("opencode"),
+            "{said}"
+        );
+        // An OpenCode the owner asked for is named, generically.
+        let said = refusal(Some(Opencode), &[Claude], &[(Opencode, NotReady::Missing)]);
+        assert_eq!(
+            said,
+            "OpenCode is not ready on this computer (not installed, or not signed in). Claude \
+             Code is ready on this computer: add `--agent claude` to use it instead. No pairing \
+             code was claimed."
+        );
+    }
+
+    #[test]
+    fn with_nothing_ready_each_onboarding_agent_gets_one_line() {
+        use AgentKind::{Antigravity, Claude, Codex, Opencode};
+        let said = refusal(
+            None,
+            &[],
+            &[
+                (Claude, NotReady::Plan("team".into())),
+                (Codex, NotReady::Unsupported("old".into())),
+                (
+                    Opencode,
+                    NotReady::Unsupported("OpenCode 2 is not supported yet".into()),
+                ),
+                (Antigravity, NotReady::Unchecked),
+            ],
+        );
+        assert_eq!(
+            said,
+            "No agent is ready on this computer.\n  Claude Code: signed in to a `team` account, \
+             not a personal Pro or Max plan\n  Codex: version too old (needs 0.158.0 or \
+             newer)\nDaycare works with Claude Code on a personal Pro or Max plan, or Codex \
+             signed in with ChatGPT. Fix one, then run the same command again. No pairing code \
+             was claimed."
+        );
+        let short = |kind, reason| not_ready_short(kind, &reason);
+        assert_eq!(short(Claude, NotReady::Missing), "not found on PATH");
+        assert_eq!(
+            short(Claude, NotReady::SignedOut),
+            "not signed in (run claude, then /login)"
+        );
+        assert_eq!(short(Codex, NotReady::ApiKey), "signed in with an API key");
+        assert_eq!(
+            short(Codex, NotReady::SignedOut),
+            "not signed in (run codex login)"
+        );
+        assert_eq!(short(Claude, NotReady::Unchecked), "could not be checked");
+    }
+
+    #[test]
+    fn several_ready_agents_ask_for_one_flag_each() {
+        use AgentKind::{Claude, Codex, Opencode};
+        assert_eq!(
+            refusal(None, &[Claude, Codex], &[]),
+            "More than one agent is ready: Claude Code, Codex. Add `--agent claude` or `--agent \
+             codex` to choose. No pairing code was claimed."
+        );
+        assert_eq!(
+            refusal(None, &[Claude, Codex, Opencode], &[]),
+            "More than one agent is ready: Claude Code, Codex, OpenCode. Add `--agent claude`, \
+             `--agent codex` or `--agent opencode` to choose. No pairing code was claimed."
+        );
+        assert_eq!(choose_agent(None, &[Codex], &[]).unwrap(), Codex);
+        assert_eq!(
+            choose_agent(Some(Claude), &[Claude, Codex], &[]).unwrap(),
+            Claude
+        );
     }
 
     #[test]
@@ -6037,7 +6624,7 @@ mod tests {
         assert!(
             said.contains("HTTP 426")
                 && said.contains("does not update itself inside a challenge session")
-                && said.contains("`daycare-runner update`"),
+                && said.contains(&format!("`{} update`", daycare_runner::hints::runner())),
             "{said}"
         );
     }
@@ -6184,24 +6771,36 @@ mod tests {
 
     #[test]
     fn a_sign_in_timeout_is_reported_only_when_antigravity_was_wanted() {
-        let asked = agy_sign_in_timeout_error(true, &[], Some(AgentKind::Antigravity)).unwrap();
-        let text = asked.message();
+        use AgentKind::{Antigravity, Claude};
+        let timed_out = [(Antigravity, NotReady::Unchecked)];
+        let text = refusal(Some(Antigravity), &[], &timed_out);
         assert!(
             text.contains("Couldn't confirm Antigravity CLI's sign-in in time"),
             "{text}"
         );
         assert!(text.contains("Run the same command again"), "{text}");
         assert!(text.contains("No pairing code was claimed"), "{text}");
-        assert!(!text.contains("not installed and signed in"), "{text}");
-        // Nothing else ready and no choice: Antigravity was the only hope.
-        assert!(agy_sign_in_timeout_error(true, &[], None).is_some());
+        assert!(!text.contains("not installed"), "{text}");
+        // Not asked for and nothing ready: onboarding names only Claude Code
+        // and Codex, so the list does not mention it.
+        let text = refusal(None, &[], &timed_out);
+        assert!(!text.contains("Antigravity"), "{text}");
         // Another ready agent and no choice, or another agent chosen: pair it.
-        assert!(agy_sign_in_timeout_error(true, &[AgentKind::Claude], None).is_none());
-        assert!(
-            agy_sign_in_timeout_error(true, &[AgentKind::Claude], Some(AgentKind::Claude))
-                .is_none()
+        assert_eq!(choose_agent(None, &[Claude], &timed_out).unwrap(), Claude);
+        assert_eq!(
+            choose_agent(Some(Claude), &[Claude], &timed_out).unwrap(),
+            Claude
         );
-        // No timeout: the usual answers apply.
-        assert!(agy_sign_in_timeout_error(false, &[], Some(AgentKind::Antigravity)).is_none());
+        // No timeout: the usual answer for an agent the owner asked for.
+        let text = refusal(
+            Some(Antigravity),
+            &[],
+            &[(Antigravity, NotReady::SignedOut)],
+        );
+        assert_eq!(
+            text,
+            "Antigravity CLI is not ready on this computer (not installed, or not signed in). No \
+             pairing code was claimed."
+        );
     }
 }

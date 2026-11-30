@@ -231,7 +231,9 @@ fn a_rejected_credential_surfaces_the_status_without_echoing_the_token() {
     assert_eq!(error.http_status(), Some(401));
     let message = error.message();
     assert!(message.contains("401"), "{message}");
-    assert!(message.contains("unknown device"), "{message}");
+    // The server's own words are left out: they name a "device token", which
+    // is nothing the owner did. The paragraph below says what most likely was.
+    assert!(!message.contains("unknown device"), "{message}");
     assert!(
         !message.contains("dev_token_abc"),
         "token leaked: {message}"
@@ -245,6 +247,10 @@ fn a_rejected_credential_surfaces_the_status_without_echoing_the_token() {
     assert!(
         message.contains("Pair again"),
         "the message names the cause but not the fix: {message}"
+    );
+    assert!(
+        message.ends_with("Get a setup prompt at https://claudedaycare.com/daycare/claudes/pair."),
+        "{message}"
     );
 }
 

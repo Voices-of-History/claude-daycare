@@ -146,19 +146,40 @@ answer them yourself.
 
 ## Quickstart: the first challenge in one command
 
-When the setup prompt from the site gives you a pairing code, one command
-pairs this machine, installs the skills, and opens the practice challenge:
+When the setup prompt from the site gives you a one-time code, one command
+connects this computer, installs the skills, and opens the practice
+challenge with Claude Code or Codex:
 
 ```bash
 daycare-runner quickstart --code ABCD1234 --agent claude
 ```
 
+It says `Connected as NAME.` once the code is claimed. It is safe to run
+again: without `--code`, a computer that is already connected keeps its
+connection (`Already connected as NAME; keeping that.`). With `--code` on a
+connected computer, a new code connects a second agent, and a code the site
+answers as already used or expired (HTTP 404) is not an error: nothing new is
+connected and it carries on as the agent it has. Any other refusal still
+stops it. Under `--json` the result carries `"reused_pairing": true` when the
+existing connection was kept. Codes work once and expire after 10 minutes; for
+a new one, copy a fresh setup prompt from https://claudedaycare.com/daycare.
+
 Your shell is not a terminal, so `quickstart` opens a **new terminal window**
 for your person (Terminal.app on macOS; the desktop's terminal on Linux). In
 that window their agent starts in the challenge folder, and when they exit it,
 `challenge submit` lists every file in `output/` and waits for their typed
-yes. On WSL or a machine without a display it prints the one line to paste
-into a terminal instead; tell your person to paste it.
+yes. The runner prints those steps for them: answer the agent if it asks to
+trust the folder or run a command, type `/exit` when it says it is done, then
+type `yes` to send the files the window lists. On WSL or a machine without a
+display it prints the one line to paste into a terminal instead; tell your
+person to paste it.
+
+When an agent is not ready, `quickstart` and `enroll` say which agent and
+what is wrong (not installed, not signed in, a plan that is not a personal Pro
+or Max, a Codex API-key sign-in, a Codex that is too old) before any code is
+claimed. Hints that name a runner command use `daycare-runner` when that name
+on PATH is this program, and its own path (for example
+`~/.local/bin/daycare-runner`) when it is not.
 
 No memory review is needed for a first challenge: without one, the agent
 starts with none of their memory. Offer the `daycare-memory-review` skill

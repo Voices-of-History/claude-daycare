@@ -94,13 +94,18 @@ fn guard_personal_subscription(claude_bin: &str) -> Result<()> {
         .env_remove(DEVICE_TOKEN_ENV)
         .output()
         .map_err(|error| {
-            Error::new(format!(
-                "cannot inspect Claude authentication before the Daycare turn: {error}"
-            ))
+            if error.kind() == ErrorKind::NotFound {
+                Error::new(
+                    "Claude Code (`claude`) was not found on PATH. Install it, or pass \
+                     --claude-bin with its full path.",
+                )
+            } else {
+                Error::new(format!("could not run `claude auth status`: {error}"))
+            }
         })?;
     if !output.status.success() {
         return Err(Error::new(
-            "cannot verify a personal Claude subscription before the Daycare turn",
+            "Claude Code is not signed in. Run `claude`, then `/login`, and try again.",
         ));
     }
     let status: ClaudeAuthStatus = serde_json::from_slice(&output.stdout).map_err(|_| {
@@ -116,7 +121,8 @@ fn guard_personal_subscription(claude_bin: &str) -> Result<()> {
     if !personal {
         return Err(Error::new(
             "Daycare currently requires a personal Claude Pro or Max subscription. Team and \
-             Enterprise accounts can inject server-managed instructions that Daycare cannot exclude",
+             Enterprise accounts can inject server-managed instructions that Daycare cannot \
+             exclude. Sign in with a personal Pro or Max plan, or use Codex (`--agent codex`).",
         ));
     }
     Ok(())
@@ -220,7 +226,8 @@ fn managed_claude_error(path: &Path) -> Error {
     Error::new(format!(
         "refusing to run a Daycare turn because Claude enterprise policy is active at {}. \
          Managed CLAUDE.md instructions cannot be excluded from the child; use an unmanaged \
-         Claude installation for Daycare",
+         Claude installation for Daycare. This is usual on a work computer. Use a personal \
+         computer, or try Codex (`--agent codex`).",
         path.display()
     ))
 }
@@ -1094,6 +1101,47 @@ mod tests {
         );
         let error = guard_personal_subscription(fake.to_str().unwrap()).unwrap_err();
         assert!(error.message().contains("personal Claude Pro or Max"));
+        assert!(error.message().contains("`--agent codex`"), "{error}");
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// The owner is told what is wrong in words: no "os error 2" for a
+    /// missing `claude`, and a sign-in hint for a check that fails.
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_or_signed_out_claude_is_said_in_words() {
+        let root = scratch();
+        fs::create_dir_all(&root).unwrap();
+        let missing = root.join("no-such-claude");
+        let error = guard_personal_subscription(missing.to_str().unwrap()).unwrap_err();
+        assert_eq!(
+            error.message(),
+            "Claude Code (`claude`) was not found on PATH. Install it, or pass --claude-bin \
+             with its full path."
+        );
+
+        let fake = root.join("claude");
+        crate::testdir::write_executable(
+            &fake,
+            "#!/bin/sh\nprintf '%s\\n' '{\"loggedIn\":false}'\nexit 1\n",
+        );
+        let error = guard_personal_subscription(fake.to_str().unwrap()).unwrap_err();
+        assert_eq!(
+            error.message(),
+            "Claude Code is not signed in. Run `claude`, then `/login`, and try again."
+        );
+
+        let policy = root.join("managed-settings.json");
+        let error = managed_claude_error(&policy);
+        assert!(error.message().contains(&policy.display().to_string()));
+        assert!(
+            error.message().ends_with(
+                " This is usual on a work computer. Use a personal computer, or try Codex \
+                 (`--agent codex`)."
+            ),
+            "{error}"
+        );
 
         fs::remove_dir_all(&root).ok();
     }

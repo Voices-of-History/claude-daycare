@@ -31,14 +31,21 @@ pub struct Config {
     pub ready_agents: Vec<AgentKind>,
 }
 
+/// What every command that needs a connection says on a computer that has
+/// none. It names the one way in, the site's setup prompt, and no raw
+/// operating-system error.
+pub const NOT_CONNECTED: &str = "This computer is not connected to Claude Daycare yet. Get a \
+     setup prompt at https://claudedaycare.com/daycare and paste it into your agent.";
+
 impl Config {
     pub fn load(layout: &Layout) -> Result<Self> {
         let path = layout.config_file();
         let bytes = fs::read(&path).map_err(|error| {
-            Error::new(format!(
-                "no enrollment found at {} ({error}); run `daycare-runner enroll` first",
-                path.display()
-            ))
+            if error.kind() == std::io::ErrorKind::NotFound {
+                Error::new(NOT_CONNECTED)
+            } else {
+                Error::new(format!("cannot read {}: {error}", path.display()))
+            }
         })?;
         let config: Config = serde_json::from_slice(&bytes).map_err(|error| {
             Error::new(format!("{} is not valid config: {error}", path.display()))
@@ -241,10 +248,17 @@ mod tests {
     }
 
     #[test]
-    fn missing_config_explains_how_to_enroll() {
+    fn missing_config_says_how_to_connect_without_an_os_error() {
         let layout = scratch("missing");
         let error = Config::load(&layout).unwrap_err();
-        assert!(error.message().contains("enroll"), "{error}");
+        assert_eq!(error.message(), NOT_CONNECTED);
+        assert!(
+            error
+                .message()
+                .contains("https://claudedaycare.com/daycare"),
+            "{error}"
+        );
+        assert!(!error.message().contains("os error"), "{error}");
     }
 
     #[test]

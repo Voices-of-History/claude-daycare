@@ -1022,12 +1022,15 @@ fn read_challenge_body(
             let body = response.into_string().unwrap_or_default();
             let error = serde_json::from_str::<serde_json::Value>(&body)
                 .ok()
-                .and_then(|value| value.get("error")?.as_str().map(str::to_owned));
+                .and_then(|value| value.get("error")?.as_str().map(printable));
             if code == 410 || error.as_deref() == Some("closed") {
                 return Err(Error::new(ENTRIES_CLOSED).with_status(code));
             }
-            let sentence = error.unwrap_or_else(|| body.chars().take(200).collect());
-            Err(Error::new(format!("{what} failed: {sentence} (HTTP {code})")).with_status(code))
+            let message = match error.or_else(|| plain_excerpt(&body)) {
+                Some(sentence) => format!("{what} failed: {sentence} (HTTP {code})"),
+                None => format!("{what} failed: HTTP {code}"),
+            };
+            Err(Error::new(message).with_status(code))
         }
         Err(error) => Err(request_error(what, error)),
     }
@@ -1260,21 +1263,40 @@ fn printable(text: &str) -> String {
         .collect()
 }
 
+/// Where an owner whose credential was refused gets a new one.
+const PAIR_AGAIN_URL: &str = "https://claudedaycare.com/daycare/claudes/pair";
+
+/// A body that is safe to show as a fallback: no markup (a 5xx or a proxy's
+/// error page is HTML, which means nothing in a terminal), no control
+/// characters, at most 200 characters. `None` when nothing is left.
+fn plain_excerpt(body: &str) -> Option<String> {
+    if body.contains('<') {
+        return None;
+    }
+    let excerpt: String = printable(body).trim().chars().take(200).collect();
+    (!excerpt.is_empty()).then_some(excerpt)
+}
+
 fn request_error(what: &str, error: ureq::Error) -> Error {
     match error {
-        ureq::Error::Status(401, response) => {
-            let body = response.into_string().unwrap_or_default();
-            let excerpt: String = body.chars().take(200).collect();
-            Error::new(format!(
-                "{what} failed: HTTP 401 {excerpt}\n\
-                 This machine's credential is no longer accepted. The usual cause is \
-                 that this identity was brought to another computer — re-pairing moves \
-                 the identity and rotates its token, which retires this copy. Pair \
-                 again here to bring it back. (It can also mean the identity or this \
-                 device was retired from the hub.)"
-            ))
-            .with_status(401)
-        }
+        // The body is not shown: the server's wording ("device token") names
+        // nothing the owner did, and the paragraph says what most likely did.
+        ureq::Error::Status(401, _) => Error::new(format!(
+            "{what} failed: HTTP 401.\n\
+             This machine's credential is no longer accepted. The usual cause is \
+             that this identity was brought to another computer — re-pairing moves \
+             the identity and rotates its token, which retires this copy. Pair \
+             again here to bring it back. (It can also mean the identity or this \
+             device was retired from the hub.) Get a setup prompt at {PAIR_AGAIN_URL}."
+        ))
+        .with_status(401),
+        // A fault on the platform's side: the owner can only wait and retry,
+        // and its error page (often HTML) is no help to them.
+        ureq::Error::Status(code @ 500..=599, _) => Error::new(format!(
+            "{what} failed: Claude Daycare had a problem on its side (HTTP {code}). Try again \
+             in a minute."
+        ))
+        .with_status(code),
         ureq::Error::Status(code, response) => {
             let body = response.into_string().unwrap_or_default();
             // A refusal the platform wrote in words is printed as those words;
@@ -1295,16 +1317,18 @@ fn request_error(what: &str, error: ureq::Error) -> Error {
                     format!("{what} failed: {text}: {detail} (HTTP {code})")
                 }
                 (Some(text), None) => format!("{what} failed: {text} (HTTP {code})"),
-                (None, _) => {
-                    let excerpt: String = body.chars().take(200).collect();
-                    format!("{what} failed: HTTP {code} {excerpt}")
-                }
+                (None, _) => match plain_excerpt(&body) {
+                    Some(excerpt) => format!("{what} failed: HTTP {code} {excerpt}"),
+                    None => format!("{what} failed: HTTP {code}"),
+                },
             };
             Error::new(message).with_status(code)
         }
-        ureq::Error::Transport(transport) => {
-            Error::transport(format!("{what} failed: {transport}"))
-        }
+        // Still a transport error, so every retry that looks for one is unchanged.
+        ureq::Error::Transport(transport) => Error::transport(format!(
+            "{what} failed: could not reach Claude Daycare ({transport}). Check your internet \
+             connection and run the same command again."
+        )),
     }
 }
 
@@ -1707,9 +1731,113 @@ data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\"tot
 
     #[test]
     fn a_wordless_failure_still_names_the_status() {
-        let response = ureq::Response::new(500, "Internal Server Error", "").unwrap();
-        let error = request_error("visit start", ureq::Error::Status(500, response));
-        assert_eq!(error.http_status(), Some(500));
-        assert_eq!(error.message(), "visit start failed: HTTP 500 ");
+        let response = ureq::Response::new(404, "Not Found", "").unwrap();
+        let error = request_error("visit start", ureq::Error::Status(404, response));
+        assert_eq!(error.http_status(), Some(404));
+        assert_eq!(error.message(), "visit start failed: HTTP 404");
+    }
+
+    /// A 5xx is the platform's fault: the owner is told so in words, with the
+    /// status, and its error page (here HTML) is never printed.
+    #[test]
+    fn a_server_fault_is_said_in_words_and_its_html_is_never_printed() {
+        for (code, body) in [
+            (
+                500,
+                "<html><body><h1>Internal Server Error</h1></body></html>",
+            ),
+            (502, "<!DOCTYPE html><title>Bad gateway</title>"),
+            (503, r#"{"error":"Server misconfigured"}"#),
+            (500, ""),
+        ] {
+            let response = ureq::Response::new(code, "Server Error", body).unwrap();
+            let error = request_error("pairing claim", ureq::Error::Status(code, response));
+            assert_eq!(error.http_status(), Some(code));
+            assert_eq!(
+                error.message(),
+                format!(
+                    "pairing claim failed: Claude Daycare had a problem on its side \
+                     (HTTP {code}). Try again in a minute."
+                )
+            );
+            assert!(!error.message().contains('<'), "{}", error.message());
+            assert!(!error.is_transport());
+        }
+    }
+
+    /// Another status with no sentence prints its plain-text body, but never
+    /// a body with markup in it.
+    #[test]
+    fn a_plain_text_refusal_still_prints_and_markup_never_does() {
+        let response = ureq::Response::new(429, "Too Many Requests", "Slow down\r\n").unwrap();
+        let error = request_error("pairing claim", ureq::Error::Status(429, response));
+        assert_eq!(error.http_status(), Some(429));
+        assert_eq!(error.message(), "pairing claim failed: HTTP 429 Slow down");
+
+        let response =
+            ureq::Response::new(403, "Forbidden", "<html><b>Access denied</b></html>").unwrap();
+        let error = request_error("pairing claim", ureq::Error::Status(403, response));
+        assert_eq!(error.message(), "pairing claim failed: HTTP 403");
+
+        let response = ureq::Response::new(409, "Conflict", "<html>conflict</html>").unwrap();
+        let error =
+            read_challenge_body(Err(ureq::Error::Status(409, response)), "challenge submit")
+                .unwrap_err();
+        assert_eq!(error.message(), "challenge submit failed: HTTP 409");
+        assert_eq!(error.http_status(), Some(409));
+    }
+
+    /// A 401 keeps its explanation and the way back, and drops the body.
+    #[test]
+    fn a_refused_credential_drops_the_body_and_says_where_to_get_a_prompt() {
+        let response = ureq::Response::new(
+            401,
+            "Unauthorized",
+            r#"{"error":"Invalid or revoked device token"}"#,
+        )
+        .unwrap();
+        let error = request_error("next command", ureq::Error::Status(401, response));
+        assert_eq!(error.http_status(), Some(401));
+        let message = error.message();
+        assert!(
+            message.starts_with("next command failed: HTTP 401."),
+            "{message}"
+        );
+        assert!(!message.contains("revoked device token"), "{message}");
+        assert!(message.contains("another computer"), "{message}");
+        assert!(
+            message.ends_with(
+                " Get a setup prompt at https://claudedaycare.com/daycare/claudes/pair."
+            ),
+            "{message}"
+        );
+    }
+
+    /// A platform that cannot be reached is said in words, and stays a
+    /// transport error, so the callers that retry on one still do.
+    #[test]
+    fn an_unreachable_platform_is_a_plain_transport_error() {
+        // A port that was just free: nothing listens there.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let error = ureq::get(&format!("http://127.0.0.1:{port}/"))
+            .call()
+            .unwrap_err();
+        assert!(matches!(error, ureq::Error::Transport(_)));
+        let error = request_error("pairing claim", error);
+        assert!(error.is_transport());
+        assert_eq!(error.http_status(), None);
+        let message = error.message();
+        assert!(
+            message.starts_with("pairing claim failed: could not reach Claude Daycare ("),
+            "{message}"
+        );
+        assert!(
+            message.ends_with("). Check your internet connection and run the same command again."),
+            "{message}"
+        );
     }
 }
