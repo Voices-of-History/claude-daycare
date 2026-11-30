@@ -445,6 +445,8 @@ impl ChallengeFolder {
                 let direct = root.join(sanitize_segment(id));
                 if real_dir(&direct) {
                     direct
+                } else if id == super::PRACTICE_ALIAS {
+                    Self::find_practice(root)?
                 } else {
                     Self::find_by_record(root, id)?
                 }
@@ -497,6 +499,45 @@ impl ChallengeFolder {
         }
         matches.sort();
         matches.into_iter().next().ok_or_else(not_found)
+    }
+
+    /// `practice`, as `challenge start practice` takes it: the folder whose
+    /// record says it is a practice challenge, or, for a folder started before
+    /// records said so, one whose slug ends in `-practice`. The newest start
+    /// wins. Found offline, so it works before any identity is chosen.
+    fn find_practice(root: &Path) -> Result<PathBuf> {
+        let mut matches = Vec::new();
+        for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if !real_dir(&path) {
+                continue;
+            }
+            let Ok(record) = read_entry(&path) else {
+                continue;
+            };
+            let flagged = record.get("practice").and_then(Value::as_bool);
+            let slug = record
+                .get("challenge_slug")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let practice = flagged.unwrap_or_else(|| slug.ends_with("-practice"));
+            if practice {
+                let started = record
+                    .get("started_at")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                matches.push((started, path));
+            }
+        }
+        matches.sort();
+        matches.pop().map(|(_, path)| path).ok_or_else(|| {
+            Error::new(format!(
+                "no practice challenge folder under {}. Run `{} challenge start practice` first",
+                root.display(),
+                crate::hints::runner()
+            ))
+        })
     }
 
     fn enclosing(root: &Path, cwd: &Path) -> Result<PathBuf> {
@@ -1232,6 +1273,51 @@ mod tests {
         assert!(ChallengeFolder::locate(None, &root, Path::new("/tmp")).is_err());
         assert!(ChallengeFolder::locate(Some("c-2"), &root, Path::new("/")).is_err());
         assert!(ChallengeFolder::locate(Some("../c-1"), &root, Path::new("/")).is_err());
+    }
+
+    /// `challenge submit practice` finds the folder `challenge start
+    /// practice` made, as start resolves the alias.
+    #[test]
+    fn practice_finds_the_practice_folder_by_its_record() {
+        let root = unique_dir("submit-practice");
+        let write = |dir: &str, record: &str| {
+            fs::create_dir_all(root.join(dir).join("output")).unwrap();
+            fs::write(root.join(dir).join(RECORD_FILE), record).unwrap();
+        };
+        assert!(
+            ChallengeFolder::locate(Some("practice"), &root, Path::new("/"))
+                .unwrap_err()
+                .message()
+                .contains("challenge start practice")
+        );
+        write(
+            "c-1",
+            r#"{"challenge_id":"c-1","challenge_slug":"signup-rescue","practice":false}"#,
+        );
+        assert!(ChallengeFolder::locate(Some("practice"), &root, Path::new("/")).is_err());
+        // A folder from before records said so: its slug says practice.
+        write(
+            "p-old",
+            r#"{"challenge_id":"p-old","challenge_slug":"sheet-rescue-practice","started_at":"2026-11-01T00:00:00Z"}"#,
+        );
+        let found = ChallengeFolder::locate(Some("practice"), &root, Path::new("/")).unwrap();
+        assert_eq!(found.challenge_id, "p-old");
+        // The flag wins over the slug, and the newest start wins.
+        write(
+            "p-new",
+            r#"{"challenge_id":"p-new","challenge_slug":"receipts","practice":true,"started_at":"2026-11-30T00:00:00Z"}"#,
+        );
+        write(
+            "p-not",
+            r#"{"challenge_id":"p-not","challenge_slug":"x-practice","practice":false,"started_at":"2026-12-01T00:00:00Z"}"#,
+        );
+        let found = ChallengeFolder::locate(Some("practice"), &root, Path::new("/")).unwrap();
+        assert_eq!(found.challenge_id, "p-new");
+        // A challenge whose real id is `practice` is still found directly.
+        write("practice", r#"{"challenge_id":"practice"}"#);
+        let found = ChallengeFolder::locate(Some("practice"), &root, Path::new("/")).unwrap();
+        assert_eq!(found.challenge_id, "practice");
+        fs::remove_dir_all(root).ok();
     }
 
     #[test]

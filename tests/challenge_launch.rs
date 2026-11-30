@@ -615,6 +615,10 @@ fn a_human_start_says_what_to_check_and_where_the_readings_are() {
         ],
     );
     assert!(!text.contains("challenge submit c-1:"), "{text}");
+    // The record says whether this is a practice challenge, so `challenge
+    // submit practice` can find a practice folder offline. `c-1` is not one.
+    let record = read_json(&machine.folder().join(".daycare-record.json"));
+    assert_eq!(record["practice"], false, "{record}");
     let env = support::recorded_env(&machine.root);
     assert!(!env.contains_key("DAYCARE_CHALLENGE_WINDOW"), "{env:?}");
 }

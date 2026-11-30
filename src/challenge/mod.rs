@@ -423,6 +423,8 @@ pub fn start(request: StartRequest<'_>, out: Out) -> Result<()> {
         "version": 1,
         "challenge_id": detail.id,
         "challenge_slug": detail.slug,
+        // So `challenge submit practice` can find this folder offline.
+        "practice": detail.always_open(),
         "title": detail.title,
         "entry_id": entry_id,
         "actor_id": active.identity.identity_id,
