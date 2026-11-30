@@ -5158,13 +5158,9 @@ fn challenge_window_steps(agent: AgentKind) -> WindowSteps {
     const EXIT: &str = "When it says it is done, type /exit.";
     const SEND: &str = "The window then lists the files it would send. Type yes to send them.";
     match agent {
-        AgentKind::Opencode => WindowSteps {
-            switch: "Switch to it, and tell OpenCode: Read BRIEF.md and do the challenge.".into(),
-            lead: "Then tell OpenCode: Read BRIEF.md and do the challenge.".into(),
-            numbered: vec![EXIT, SEND],
-        },
-        other => {
-            let product = product_name(other);
+        // Only these two get the opening message (`OPENING_MESSAGE`).
+        AgentKind::Claude | AgentKind::Codex => {
+            let product = product_name(agent);
             WindowSteps {
                 switch: format!("Switch to it. {product} starts on the brief there by itself."),
                 lead: format!("{product} starts on the brief by itself."),
@@ -5173,6 +5169,18 @@ fn challenge_window_steps(agent: AgentKind) -> WindowSteps {
                     EXIT,
                     SEND,
                 ],
+            }
+        }
+        // OpenCode is told to start. (Antigravity CLI cannot start a
+        // challenge and is refused before a window opens.)
+        AgentKind::Opencode | AgentKind::Antigravity => {
+            let product = product_name(agent);
+            WindowSteps {
+                switch: format!(
+                    "Switch to it, and tell {product}: Read BRIEF.md and do the challenge."
+                ),
+                lead: format!("Then tell {product}: Read BRIEF.md and do the challenge."),
+                numbered: vec![EXIT, SEND],
             }
         }
     }
@@ -5336,8 +5344,8 @@ fn quickstart(
 }
 
 /// A refused setup code is almost always an expired or used one; say what to
-/// do instead of only the status. A claim that never reached the site did not
-/// use the code up.
+/// do instead of only the status. A claim that failed on the way says the
+/// code may still work.
 fn pairing_hint(error: Error) -> Error {
     match error.http_status() {
         Some(status @ (400 | 404 | 409 | 410)) => Error::new(format!(
@@ -5345,8 +5353,11 @@ fn pairing_hint(error: Error) -> Error {
              prompt from https://claudedaycare.com/daycare."
         ))
         .with_status(status),
+        // The claim may still have reached the site (a timeout after it was
+        // sent), so this cannot promise the code is unused. The next run's
+        // own answer says what to do if it was used.
         None if error.is_transport() => Error::transport(format!(
-            "{error} The code is still good until its 10 minutes run out."
+            "{error} A code that was not used stays good for the rest of its 10 minutes."
         )),
         _ => error,
     }
@@ -6767,6 +6778,41 @@ mod tests {
         let sign_in = probe_agy_sign_in(agy.to_str().unwrap(), SHORT, 2);
         assert_eq!(sign_in, AgySignIn::NotSignedIn);
         assert_eq!(runs(&agy), 2);
+    }
+
+    /// Only Claude Code and Codex get the opening message, so only they are
+    /// said to start on the brief by themselves.
+    #[test]
+    fn only_claude_code_and_codex_start_on_the_brief_by_themselves() {
+        for kind in [AgentKind::Claude, AgentKind::Codex] {
+            let steps = challenge_window_steps(kind);
+            let product = product_name(kind);
+            assert_eq!(
+                steps.switch,
+                format!("Switch to it. {product} starts on the brief there by itself.")
+            );
+            assert_eq!(
+                steps.lead,
+                format!("{product} starts on the brief by itself.")
+            );
+            assert_eq!(steps.numbered.len(), 3);
+        }
+        let steps = challenge_window_steps(AgentKind::Opencode);
+        assert_eq!(
+            steps.switch,
+            "Switch to it, and tell OpenCode: Read BRIEF.md and do the challenge."
+        );
+        assert_eq!(
+            steps.numbered,
+            [
+                "When it says it is done, type /exit.",
+                "The window then lists the files it would send. Type yes to send them.",
+            ]
+        );
+        for kind in [AgentKind::Opencode, AgentKind::Antigravity] {
+            let steps = challenge_window_steps(kind);
+            assert!(!steps.switch.contains("by itself") && !steps.lead.contains("by itself"));
+        }
     }
 
     #[test]

@@ -537,7 +537,7 @@ fn an_interactive_claude_start_runs_the_printed_command_with_the_marker_and_no_t
 
 #[test]
 fn a_human_start_says_what_to_check_and_where_the_readings_are() {
-    let machine = Machine::new("launch-human");
+    let machine = Machine::with_claude("launch-human", "CLAUDE-SCREEN\n");
     let platform = platform();
     machine.enroll(&platform);
     let claude_bin = machine.claude_bin.to_str().unwrap().to_string();
@@ -562,6 +562,61 @@ fn a_human_start_says_what_to_check_and_where_the_readings_are() {
         assert!(text.contains(needle), "missing {needle:?} in {text}");
     }
     assert!(!text.contains(TOKEN));
+
+    // What happens now: after the usage reading, before the agent's own
+    // output, in order. Run by hand, step 3 names the submit command.
+    let in_order = |text: &str, needles: &[&str]| {
+        let mut from = 0;
+        for needle in needles {
+            let at = text[from..]
+                .find(needle)
+                .unwrap_or_else(|| panic!("{needle:?} missing or out of order in {text}"));
+            from += at + needle.len();
+        }
+    };
+    in_order(
+        &text,
+        &[
+            "Usage reading before the session:",
+            "\nWhat happens now:\n",
+            "  1. Claude Code starts below and begins the challenge by itself. If it asks to \
+             trust this folder or to run a command, answer it.\n",
+            "  2. When it says it is done, type /exit.\n",
+            " challenge submit c-1: it lists the files it would send. Type yes to send them.\n",
+            "Nothing is uploaded before step 3. To stop early, type /exit.\n",
+            "\nStarting Claude Code in ",
+            "CLAUDE-SCREEN",
+        ],
+    );
+
+    // In a challenge window, submit follows in the same window, and the
+    // window's marker does not reach the agent.
+    let out = machine.run_with(
+        &[("DAYCARE_CHALLENGE_WINDOW", "1")],
+        &[
+            "challenge",
+            "start",
+            "c-1",
+            "--agent",
+            "claude",
+            "--claude-bin",
+            &claude_bin,
+        ],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    in_order(
+        &text,
+        &[
+            "What happens now:",
+            "  3. This window then lists the files it would send. Type yes to send them.\n",
+            "Nothing is uploaded before step 3.",
+            "CLAUDE-SCREEN",
+        ],
+    );
+    assert!(!text.contains("challenge submit c-1:"), "{text}");
+    let env = support::recorded_env(&machine.root);
+    assert!(!env.contains_key("DAYCARE_CHALLENGE_WINDOW"), "{env:?}");
 }
 
 #[test]

@@ -963,7 +963,7 @@ fn a_server_fault_or_no_connection_during_the_claim_is_said_in_words() {
     for expected in [
         "pairing claim failed: could not reach Claude Daycare (",
         "Check your internet connection and run the same command again.",
-        "The code is still good until its 10 minutes run out.",
+        "A code that was not used stays good for the rest of its 10 minutes.",
     ] {
         assert!(all.contains(expected), "{expected}: {all}");
     }

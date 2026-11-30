@@ -133,10 +133,17 @@ pub fn linux_candidates(script: &str) -> Vec<(Launcher, Vec<String>)> {
     ]
 }
 
+/// Set for the `challenge start` a challenge window runs, so its banner can
+/// say that this same window lists the files next. A `DAYCARE_` name, so the
+/// agent's session never inherits it.
+pub const WINDOW_ENV: &str = "DAYCARE_CHALLENGE_WINDOW";
+
 /// The script a challenge window runs: start the challenge, and when the
 /// agent session ends cleanly, go straight to `challenge submit`, which shows
-/// every file and waits for the person's typed yes. The window then stays
-/// open on a shell so the person can read what happened.
+/// every file and waits for the person's typed yes. If either step fails, the
+/// window says what to run next instead of leaving the person at a prompt.
+/// The window then stays open on a shell so the person can read what
+/// happened.
 pub fn challenge_script(start_argv: &[String], submit_argv: &[String]) -> String {
     let join = |argv: &[String]| {
         argv.iter()
@@ -145,10 +152,34 @@ pub fn challenge_script(start_argv: &[String], submit_argv: &[String]) -> String
             .join(" ")
     };
     format!(
-        "{} && {}; echo; echo 'You can close this window.'; exec \"${{SHELL:-/bin/sh}}\"",
-        join(start_argv),
-        join(submit_argv)
+        "{WINDOW_ENV}=1 {start} && {submit}; s=$?; echo; if [ \"$s\" -ne 0 ]; then echo 'That did \
+         not finish. Read the message above, then run this again:'; printf '  %s\\n' {start_shown}; \
+         echo 'If your agent already finished, send its files with:'; printf '  %s\\n' \
+         {submit_shown}; else echo 'You can close this window.'; fi; exec \"${{SHELL:-/bin/sh}}\"",
+        start = join(start_argv),
+        submit = join(submit_argv),
+        start_shown = shell_quote(&display_join(start_argv)),
+        submit_shown = shell_quote(&display_join(submit_argv)),
     )
+}
+
+/// A command as a person reads and pastes it: each word quoted only where
+/// the shell would otherwise split or expand it.
+pub fn display_join(argv: &[String]) -> String {
+    argv.iter()
+        .map(|word| {
+            let plain = !word.is_empty()
+                && word
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "/._-+@%,:=".contains(c));
+            if plain {
+                word.clone()
+            } else {
+                shell_quote(word)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]
@@ -188,9 +219,105 @@ mod tests {
             ],
         );
         let (start, rest) = script.split_once(" && ").unwrap();
+        assert!(
+            start.starts_with("DAYCARE_CHALLENGE_WINDOW=1 '/home/me/"),
+            "{start}"
+        );
         assert!(start.ends_with("'challenge' 'start' 'abc-123'"), "{start}");
-        assert!(rest.contains("'challenge' 'submit' 'abc-123';"), "{rest}");
+        assert!(
+            rest.contains("'challenge' 'submit' 'abc-123'; s=$?;"),
+            "{rest}"
+        );
         assert!(rest.ends_with("exec \"${SHELL:-/bin/sh}\""), "{rest}");
+    }
+
+    fn argv(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| word.to_string()).collect()
+    }
+
+    /// The exact script, for words with a space and a single quote, and the
+    /// AppleScript text Terminal is handed for it.
+    #[test]
+    fn the_challenge_script_is_exact_for_awkward_words() {
+        let start = argv(&["/a b/daycare-runner", "challenge", "start", "it's"]);
+        let submit = argv(&["/a b/daycare-runner", "challenge", "submit", "it's"]);
+        let script = challenge_script(&start, &submit);
+        assert_eq!(
+            script,
+            r#"DAYCARE_CHALLENGE_WINDOW=1 '/a b/daycare-runner' 'challenge' 'start' 'it'"'"'s' && '/a b/daycare-runner' 'challenge' 'submit' 'it'"'"'s'; s=$?; echo; if [ "$s" -ne 0 ]; then echo 'That did not finish. Read the message above, then run this again:'; printf '  %s\n' ''"'"'/a b/daycare-runner'"'"' challenge start '"'"'it'"'"'"'"'"'"'"'"'s'"'"''; echo 'If your agent already finished, send its files with:'; printf '  %s\n' ''"'"'/a b/daycare-runner'"'"' challenge submit '"'"'it'"'"'"'"'"'"'"'"'s'"'"''; else echo 'You can close this window.'; fi; exec "${SHELL:-/bin/sh}""#
+        );
+        assert_eq!(
+            display_join(&start),
+            r#"'/a b/daycare-runner' challenge start 'it'"'"'s'"#
+        );
+        // Terminal gets `sh -c '<script>'`, with AppleScript's own escapes on
+        // top: undoing them gives back exactly that command.
+        let args = applescript_args(&script);
+        let inner = args[3]
+            .strip_prefix("tell application \"Terminal\" to do script \"")
+            .and_then(|rest| rest.strip_suffix('"'))
+            .unwrap();
+        let unescaped = inner.replace("\\\"", "\"").replace("\\\\", "\\");
+        assert_eq!(unescaped, format!("sh -c {}", shell_quote(&script)));
+    }
+
+    /// Run the script under /bin/sh with stand-ins for start and submit, for
+    /// a clean run and for a failed one.
+    #[test]
+    fn the_challenge_script_says_what_to_run_when_a_step_fails() {
+        let dir = crate::testdir::unique_dir("challenge-script");
+        let fake = |name: &str, status: i32| {
+            let path = dir.join(name);
+            crate::testdir::write_executable(
+                &path,
+                &format!(
+                    "#!/bin/sh\necho \"{name} ran window=$DAYCARE_CHALLENGE_WINDOW args=$*\"\nexit {status}\n"
+                ),
+            );
+            path.to_string_lossy().into_owned()
+        };
+        let run = |start: &str, submit: &str| {
+            let script = challenge_script(
+                &[start.to_string(), "it's".to_string()],
+                &[submit.to_string(), "it's".to_string()],
+            );
+            let output = std::process::Command::new("/bin/sh")
+                .args(["-c", &script])
+                .env("SHELL", "/usr/bin/true")
+                .env_remove(WINDOW_ENV)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout).unwrap()
+        };
+
+        let (start_ok, submit_ok) = (fake("start-ok", 0), fake("submit-ok", 0));
+        let screen = run(&start_ok, &submit_ok);
+        assert_eq!(
+            screen,
+            "start-ok ran window=1 args=it's\nsubmit-ok ran window= args=it's\n\nYou can close \
+             this window.\n"
+        );
+
+        let start_bad = fake("start-bad", 1);
+        let screen = run(&start_bad, &submit_ok);
+        assert!(!screen.contains("submit-ok ran"), "{screen}");
+        assert!(!screen.contains("You can close this window."), "{screen}");
+        assert!(
+            screen.ends_with(&format!(
+                "That did not finish. Read the message above, then run this again:\n  {start_bad} \
+                 'it'\"'\"'s'\nIf your agent already finished, send its files with:\n  \
+                 {submit_ok} 'it'\"'\"'s'\n"
+            )),
+            "{screen}"
+        );
+
+        // A submit that fails (no typed yes) gets the same next steps.
+        let submit_bad = fake("submit-bad", 1);
+        let screen = run(&start_ok, &submit_bad);
+        assert!(screen.contains("submit-bad ran"), "{screen}");
+        assert!(screen.contains("send its files with:"), "{screen}");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

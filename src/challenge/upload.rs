@@ -72,6 +72,13 @@ pub fn submit_body(
     })
 }
 
+/// An error's text as a clause for the middle of a sentence: without the
+/// full stop the platform's plain errors now end with, so wrapping one never
+/// prints "again.. Nothing".
+fn clause(text: &str) -> &str {
+    text.trim_end().trim_end_matches('.')
+}
+
 /// Wrap a failed step. The HTTP status is kept, so a 426 still updates the
 /// runner and runs the command again.
 pub fn not_delivered(step: &str, error: Error) -> Error {
@@ -85,13 +92,14 @@ pub fn not_delivered(step: &str, error: Error) -> Error {
     } else {
         // Platform and storage errors already name what failed.
         let what = if error.message().contains("failed") {
-            error.message().to_string()
+            clause(error.message()).to_string()
         } else {
-            format!("{step} failed: {error}")
+            format!("{step} failed: {}", clause(error.message()))
         };
         format!(
             "Not delivered: {what}. Nothing was confirmed, so your entry is as it was; run \
-             `daycare-runner challenge submit` again to send a new version"
+             `{} challenge submit` again to send a new version",
+            crate::hints::runner()
         )
     };
     let wrapped = if error.is_transport() {
@@ -254,9 +262,11 @@ pub fn deliver(delivery: Delivery<'_>, progress: &mut dyn FnMut(&str)) -> Result
             if error.is_transport() {
                 // The yes may have landed and only the answer was lost.
                 Error::transport(format!(
-                    "Not confirmed as far as this runner knows: {error}. The platform may or may \
-                     not have recorded your yes; check your entry on the challenge's page, or run \
-                     `daycare-runner challenge submit` again to send a new version"
+                    "Not confirmed as far as this runner knows: {}. The platform may or may not \
+                     have recorded your yes; check your entry on the challenge's page, or run \
+                     `{} challenge submit` again to send a new version",
+                    clause(error.message()),
+                    crate::hints::runner()
                 ))
             } else {
                 not_delivered("confirming the upload", error)
@@ -375,5 +385,51 @@ mod tests {
                 .with_status(426),
         );
         assert!(crate::self_update::is_update_required(&stale));
+    }
+
+    /// The platform's plain errors end with a full stop; wrapped, they read
+    /// as one sentence each, with no "again.. Nothing".
+    #[test]
+    fn a_wrapped_error_has_one_full_stop() {
+        for (error, transport) in [
+            (
+                Error::new(
+                    "starting the upload failed: Claude Daycare had a problem on its side (HTTP \
+                     502). Try again in a minute.",
+                )
+                .with_status(502),
+                false,
+            ),
+            (
+                Error::transport(
+                    "starting the upload failed: could not reach Claude Daycare (refused). Check \
+                     your internet connection and run the same command again.",
+                ),
+                true,
+            ),
+            (Error::new("the platform did not say ok"), false),
+        ] {
+            let wrapped = not_delivered("starting the upload", error);
+            let text = wrapped.message();
+            assert!(!text.contains(".."), "{text}");
+            assert!(text.starts_with("Not delivered: "), "{text}");
+            assert!(
+                text.contains(". Nothing was confirmed, so your entry is as it was; run `"),
+                "{text}"
+            );
+            assert_eq!(wrapped.is_transport(), transport);
+        }
+        let wrapped = not_delivered(
+            "starting the upload",
+            Error::new("x failed: HTTP 500.").with_status(500),
+        );
+        assert_eq!(wrapped.http_status(), Some(500));
+        assert!(
+            wrapped
+                .message()
+                .starts_with("Not delivered: x failed: HTTP 500. Nothing was confirmed"),
+            "{}",
+            wrapped.message()
+        );
     }
 }

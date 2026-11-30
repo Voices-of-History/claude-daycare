@@ -224,6 +224,10 @@ pub fn run_session(run: SessionRun<'_>, out: Out) -> Result<()> {
             ),
         );
     }
+    let in_window = std::env::var_os(crate::new_window::WINDOW_ENV).is_some();
+    for line in what_happens_now(client.client(), product, challenge_id, in_window) {
+        say(out, line);
+    }
     say(out, format!("Starting {product} in {}.", folder.display()));
     say(out, "");
 
@@ -289,6 +293,45 @@ pub fn run_session(run: SessionRun<'_>, out: Out) -> Result<()> {
     Ok(())
 }
 
+/// The three steps, said just before the agent starts. Claude Code and Codex
+/// start on the brief by themselves (`exclusion::OPENING_MESSAGE`); OpenCode
+/// is told to. In a challenge window `challenge submit` follows in the same
+/// window; run anywhere else, the owner runs it, so step 3 says how.
+pub fn what_happens_now(
+    client: Client,
+    product: &str,
+    challenge_id: &str,
+    in_window: bool,
+) -> Vec<String> {
+    let first = match client {
+        Client::Claude | Client::Codex => format!(
+            "  1. {product} starts below and begins the challenge by itself. If it asks to trust \
+             this folder or to run a command, answer it."
+        ),
+        Client::Opencode => {
+            "  1. OpenCode starts below. Tell it: Read BRIEF.md and do the challenge.".to_string()
+        }
+    };
+    let last = if in_window {
+        "  3. This window then lists the files it would send. Type yes to send them.".to_string()
+    } else {
+        format!(
+            "  3. Then run {} challenge submit {challenge_id}: it lists the files it would send. \
+             Type yes to send them.",
+            crate::hints::runner()
+        )
+    };
+    vec![
+        String::new(),
+        "What happens now:".to_string(),
+        first,
+        "  2. When it says it is done, type /exit.".to_string(),
+        last,
+        "Nothing is uploaded before step 3. To stop early, type /exit.".to_string(),
+        String::new(),
+    ]
+}
+
 /// Notes for the interactive launch, in place of `--print`'s.
 pub fn notes(client: Client) -> Vec<&'static str> {
     let mut notes = vec![
@@ -316,6 +359,41 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_banner_says_what_happens_for_each_client() {
+        let window = what_happens_now(Client::Claude, "Claude Code", "c-1", true);
+        assert_eq!(
+            window,
+            [
+                "",
+                "What happens now:",
+                "  1. Claude Code starts below and begins the challenge by itself. If it asks to \
+                 trust this folder or to run a command, answer it.",
+                "  2. When it says it is done, type /exit.",
+                "  3. This window then lists the files it would send. Type yes to send them.",
+                "Nothing is uploaded before step 3. To stop early, type /exit.",
+                "",
+            ]
+        );
+        let codex = what_happens_now(Client::Codex, "Codex", "c-1", true);
+        assert!(codex[2].starts_with("  1. Codex starts below and begins the challenge by itself."));
+        let opencode = what_happens_now(Client::Opencode, "OpenCode", "c-1", true);
+        assert_eq!(
+            opencode[2],
+            "  1. OpenCode starts below. Tell it: Read BRIEF.md and do the challenge."
+        );
+        // Run by hand, nothing submits after it: step 3 names the command.
+        let by_hand = what_happens_now(Client::Claude, "Claude Code", "c-1", false);
+        assert_eq!(
+            by_hand[4],
+            format!(
+                "  3. Then run {} challenge submit c-1: it lists the files it would send. Type \
+                 yes to send them.",
+                crate::hints::runner()
+            )
+        );
+    }
 
     #[test]
     fn the_child_gets_exactly_the_launch_environment_and_folder() {
