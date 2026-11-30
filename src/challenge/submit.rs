@@ -282,7 +282,7 @@ pub fn collect_output(output_dir: &Path, limits: &Limits) -> Result<Manifest> {
 
     if found.is_empty() {
         return Err(Error::new(format!(
-            "{} is empty. Put the files you want to submit there first",
+            "{}{EMPTY_OUTPUT}",
             output_dir.display()
         )));
     }
@@ -375,6 +375,28 @@ fn read_capped(path: &Path, max: u64) -> Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
     file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
     Ok((bytes.len() as u64 <= max).then_some(bytes))
+}
+
+/// What follows the output folder's path when it is empty. `run` adds the
+/// command that starts the challenge again.
+const EMPTY_OUTPUT: &str = " is empty, so there is nothing to send";
+
+/// Where the owner reads what happened to an entry: the challenge's report
+/// page when the folder's record has the challenge's slug, else the list of
+/// challenges (an older folder). `base` is the connected platform, without a
+/// trailing slash.
+pub fn report_link(base: &str, slug: Option<&str>) -> (&'static str, String) {
+    let base = base.trim_end_matches('/');
+    match slug.filter(|slug| {
+        slug.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    }) {
+        Some(slug) => (
+            "Your report",
+            format!("{base}/daycare/challenges/{slug}/report"),
+        ),
+        None => ("Your challenges", format!("{base}/daycare/challenges")),
+    }
 }
 
 /// The challenge folder `challenge start` made, and its record (`RECORD_FILE`).
@@ -747,6 +769,8 @@ pub struct SubmitRequest<'a> {
 pub struct Submitted {
     pub delivered: Delivered,
     pub files: usize,
+    /// The page that shows this entry's checks (or the challenge list).
+    pub report_url: String,
 }
 
 /// Steps 3–7. The caller has already refused `--json`, a missing terminal and
@@ -784,7 +808,20 @@ pub fn run(
     }
     let limits = Limits::from_challenge(&challenge);
 
-    let manifest = collect_output(&folder.output_dir(), &limits)?;
+    let manifest = collect_output(&folder.output_dir(), &limits).map_err(|error| {
+        if error.message().ends_with(EMPTY_OUTPUT) {
+            // The agent stopped before it wrote anything: say how to go back.
+            Error::new(format!(
+                "{}. Start the challenge again and let your agent finish (it puts its files in \
+                 {OUTPUT_FOLDER}/): {} challenge start {}",
+                error.message(),
+                crate::hints::runner(),
+                folder.challenge_id
+            ))
+        } else {
+            error
+        }
+    })?;
     let findings = secrets.scan(
         manifest
             .files
@@ -874,6 +911,8 @@ pub fn run(
         &mut progress,
     )?;
 
+    let (report_label, report_url) =
+        report_link(platform.base_url(), folder.field("challenge_slug"));
     folder.update_entry(|entry| {
         let record = json!({
             "submission_id": delivered.submission_id,
@@ -883,18 +922,24 @@ pub fn run(
             "direction": declaration.direction,
             "tools": declaration.tools,
             "confirmed_at": submitted_at,
+            "report_url": report_url,
         });
         match entry.get_mut("submissions").and_then(Value::as_array_mut) {
             Some(list) => list.push(record),
             None => entry["submissions"] = Value::Array(vec![record]),
         }
     })?;
+    // The manifest sha256 stays in the record and the result, not on screen.
     writeln!(
         screen,
-        "Delivered: version {} of your entry is confirmed ({} file(s), manifest sha256 {}).",
+        "Sent: version {} of your entry is confirmed ({} file(s)).",
         delivered.version,
         manifest.files.len(),
-        delivered.manifest_sha256
+    )?;
+    writeln!(screen, "{report_label}: {report_url}")?;
+    writeln!(
+        screen,
+        "The report page shows your checks once the team has run them."
     )?;
     writeln!(
         screen,
@@ -905,6 +950,7 @@ pub fn run(
     Ok(Submitted {
         files: manifest.files.len(),
         delivered,
+        report_url,
     })
 }
 
@@ -971,6 +1017,28 @@ mod tests {
                 return None;
             }
             self.0.remove(0).map(str::to_string)
+        }
+    }
+
+    #[test]
+    fn the_report_link_uses_the_slug_or_falls_back_to_the_list() {
+        assert_eq!(
+            report_link("https://claudedaycare.com/", Some("sheet-rescue-practice")),
+            (
+                "Your report",
+                "https://claudedaycare.com/daycare/challenges/sheet-rescue-practice/report"
+                    .to_string()
+            )
+        );
+        for slug in [None, Some("a/../b"), Some("x?y"), Some("a b")] {
+            assert_eq!(
+                report_link("https://claudedaycare.com", slug),
+                (
+                    "Your challenges",
+                    "https://claudedaycare.com/daycare/challenges".to_string()
+                ),
+                "{slug:?}"
+            );
         }
     }
 

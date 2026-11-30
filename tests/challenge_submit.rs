@@ -526,7 +526,33 @@ fn three_puts_with_matching_sha256_one_confirm_and_the_listing_is_the_manifest()
     }
     assert_eq!(requests[5].json(), serde_json::json!({"confirm": "yes"}));
 
-    assert!(screen.contains("Delivered: version 1"), "{screen}");
+    assert!(screen.contains("Sent: version 1"), "{screen}");
+    // The entry ends with where to read about it, and no hash on screen.
+    let base = platform.base_url.trim_end_matches('/');
+    let ending: Vec<&str> = screen
+        .lines()
+        .skip_while(|line| !line.starts_with("Sent: "))
+        .collect();
+    assert_eq!(
+        ending,
+        [
+            "Sent: version 1 of your entry is confirmed (3 file(s)).".to_string(),
+            format!("Your report: {base}/daycare/challenges/signup-rescue/report"),
+            "The report page shows your checks once the team has run them.".to_string(),
+            "You can submit again until entries close; each time makes a new version, and the \
+             newest confirmed one counts."
+                .to_string(),
+        ],
+        "{screen}"
+    );
+    assert!(
+        !screen.contains(&submitted.delivered.manifest_sha256),
+        "{screen}"
+    );
+    assert_eq!(
+        submitted.report_url,
+        format!("{base}/daycare/challenges/signup-rescue/report")
+    );
     assert!(
         !screen.contains(TOKEN) && !screen.contains(UPLOAD_GRANT),
         "{screen}"
@@ -535,6 +561,10 @@ fn three_puts_with_matching_sha256_one_confirm_and_the_listing_is_the_manifest()
     assert_eq!(entry["meter"]["start"]["used_percentage"], 12.5);
     assert_eq!(entry["submissions"][0]["version"], 1);
     assert_eq!(entry["submissions"][0]["submission_id"], "sub-1");
+    assert_eq!(
+        entry["submissions"][0]["report_url"],
+        submitted.report_url.as_str()
+    );
     assert_eq!(
         entry["submissions"][0]["manifest_sha256"],
         submitted.delivered.manifest_sha256
@@ -580,7 +610,51 @@ fn a_symlink_in_output_aborts_before_anything_is_sent() {
     let error = result.unwrap_err();
     assert!(error.message().contains("output/key is a link"), "{error}");
     assert_eq!(method_paths(&platform), ["GET /api/daycare/challenges/c-1"]);
-    assert!(!screen.contains("Delivered"));
+    assert!(!screen.contains("Sent:") && !screen.contains("Your report:"));
+}
+
+/// An agent that stopped before writing anything: the owner is told how to
+/// go back, not only that the folder is empty.
+#[test]
+fn an_empty_output_says_how_to_start_again() {
+    let machine = Machine::new("submit-empty");
+    let (platform, _world) = mock_platform();
+    machine.make_folder();
+    let (result, screen) = submit_with(&machine, &platform, &SecretSet::new(), &mut answers());
+    let error = result.unwrap_err();
+    let message = error.message();
+    assert!(
+        message.contains(
+            "output is empty, so there is nothing to send. Start the challenge \
+             again and let your agent finish (it puts its files in output/): "
+        ),
+        "{message}"
+    );
+    assert!(message.ends_with(" challenge start c-1"), "{message}");
+    assert_eq!(method_paths(&platform), ["GET /api/daycare/challenges/c-1"]);
+    assert!(!screen.contains("Sent:"), "{screen}");
+}
+
+/// A folder from before the record kept the slug ends on the challenge list.
+#[test]
+fn a_folder_without_a_slug_ends_on_the_challenge_list() {
+    let machine = Machine::new("submit-no-slug");
+    let (platform, _world) = mock_platform();
+    machine.put_entry();
+    let record = machine.folder().join(".daycare-record.json");
+    let mut entry: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    entry.as_object_mut().unwrap().remove("challenge_slug");
+    std::fs::write(&record, entry.to_string()).unwrap();
+    let (result, screen) = submit_with(&machine, &platform, &SecretSet::new(), &mut answers());
+    let submitted = result.unwrap_or_else(|error| panic!("{error}\n{screen}"));
+    let base = platform.base_url.trim_end_matches('/');
+    assert!(
+        screen.contains(&format!("\nYour challenges: {base}/daycare/challenges\n")),
+        "{screen}"
+    );
+    assert!(!screen.contains("Your report:"), "{screen}");
+    assert_eq!(submitted.report_url, format!("{base}/daycare/challenges"));
 }
 
 #[test]
@@ -663,7 +737,10 @@ fn a_410_on_confirm_surfaces_as_not_delivered() {
     assert!(error.message().starts_with("Not delivered"), "{error}");
     assert!(error.message().contains("closed"), "{error}");
     assert_eq!(error.http_status(), Some(410));
-    assert!(!screen.contains("Delivered:"), "{screen}");
+    assert!(
+        !screen.contains("Sent:") && !screen.contains("Your report:"),
+        "{screen}"
+    );
     // Every file was uploaded, and still nothing counts: no record of success.
     assert_eq!(
         method_paths(&platform)
@@ -688,7 +765,7 @@ fn a_409_closed_on_submit_is_not_delivered_and_uploads_nothing() {
     let error = result.unwrap_err();
     assert!(error.message().starts_with("Not delivered"), "{error}");
     assert!(error.message().contains("HTTP 409"), "{error}");
-    assert!(!screen.contains("Delivered:"));
+    assert!(!screen.contains("Sent:") && !screen.contains("Your report:"));
     assert!(!method_paths(&platform).iter().any(|p| p.starts_with("PUT")));
     assert!(machine.entry_json().get("submissions").is_none());
 }
@@ -727,7 +804,10 @@ fn a_terms_refusal_reaches_the_owner_and_nothing_is_confirmed() {
     assert!(error.message().contains(TERMS_SENTENCE), "{error}");
     assert!(error.message().starts_with("Not delivered"), "{error}");
     assert_eq!(error.http_status(), Some(403));
-    assert!(!screen.contains("Delivered:"), "{screen}");
+    assert!(
+        !screen.contains("Sent:") && !screen.contains("Your report:"),
+        "{screen}"
+    );
     let calls = method_paths(&platform);
     assert!(!calls.iter().any(|p| p.starts_with("PUT")), "{calls:?}");
     assert!(!calls.iter().any(|p| p.ends_with("/confirm")), "{calls:?}");
@@ -743,7 +823,10 @@ fn a_terms_refusal_reaches_the_owner_and_nothing_is_confirmed() {
     assert!(error.message().contains(TERMS_SENTENCE), "{error}");
     assert!(error.message().starts_with("Not delivered"), "{error}");
     assert_eq!(error.http_status(), Some(403));
-    assert!(!screen.contains("Delivered:"), "{screen}");
+    assert!(
+        !screen.contains("Sent:") && !screen.contains("Your report:"),
+        "{screen}"
+    );
     assert!(machine.entry_json().get("submissions").is_none());
 }
 
@@ -761,7 +844,8 @@ fn a_lost_confirm_answer_is_reported_as_unknown_not_as_success() {
             .starts_with("Not confirmed as far as this runner knows"),
         "{error}"
     );
-    assert!(!screen.contains("Delivered:"));
+    assert!(!error.message().contains(".."), "{error}");
+    assert!(!screen.contains("Sent:") && !screen.contains("Your report:"));
     assert!(machine.entry_json().get("submissions").is_none());
 }
 
@@ -919,7 +1003,7 @@ fn a_typed_yes_on_a_real_terminal_delivers_the_entry() {
     drop(stdin);
     let screen = reader.join().unwrap().replace('\r', "");
     assert!(status.success(), "{screen}");
-    assert!(screen.contains("Delivered: version 1"), "{screen}");
+    assert!(screen.contains("Sent: version 1"), "{screen}");
     assert!(!screen.contains(TOKEN), "the token reached the screen");
 
     let requests = requests_of(&platform);
