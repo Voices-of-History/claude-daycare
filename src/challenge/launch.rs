@@ -240,12 +240,19 @@ pub fn run_session(run: SessionRun<'_>, out: Out) -> Result<()> {
     // A refusal here launches nothing; the folder stays for a retry.
     let verification = client.verify(plan, input)?;
 
+    // The checks this run asks for, on screen and under --json alike: a
+    // practice run's one (optional for Claude Code and Codex), or every one.
+    let manual = match shape {
+        RunShape::Practice => practice_checks(client.client(), &verification),
+        RunShape::Full => verification.manual.clone(),
+    };
+
     say(out, format!("Set up {title} in {}.", folder.display()));
     if shape.is_practice() {
         for note in &notes {
             say(out, format!("- {note}"));
         }
-        for check in practice_checks(client.client(), &verification) {
+        for check in &manual {
             say(out, format!("- {check}"));
         }
     } else {
@@ -345,7 +352,7 @@ pub fn run_session(run: SessionRun<'_>, out: Out) -> Result<()> {
         "codex_home": plan.codex_home,
         "verification": {
             "proven": verification.proven,
-            "manual": verification.manual,
+            "manual": manual,
         },
         "session": session,
         "meter": readings.as_ref().map(|(start, start_file, end, end_file)| json!({

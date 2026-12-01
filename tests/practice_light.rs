@@ -397,6 +397,19 @@ fn json_start_for_practice_has_a_null_meter_and_practice_true() {
     assert_eq!(v["meter"], Value::Null, "{v}");
     assert_eq!(v["practice"], true, "{v}");
     assert_eq!(m.readings(), (0, 0));
+    // The checks are the window's: one, and optional.
+    let manual = v["verification"]["manual"].as_array().unwrap();
+    assert_eq!(manual.len(), 1, "{v}");
+    assert!(
+        manual[0].as_str().unwrap().starts_with("Optional: "),
+        "{v}"
+    );
+    // Under --full, every check, as for any other challenge.
+    let full = m.start(&[], "claude", &["--json", "--full"]);
+    let v: Value = serde_json::from_str(stdout(&full).trim()).unwrap();
+    let manual = v["verification"]["manual"].as_array().unwrap();
+    assert_eq!(manual.len(), 3, "{v}");
+    assert!(manual.iter().all(|c| !c.as_str().unwrap().starts_with("Optional")));
 }
 
 #[test]
