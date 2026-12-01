@@ -47,10 +47,21 @@ struct ManagedClaudeSources {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ClaudeAuthStatus {
-    logged_in: bool,
+    /// `None` when the answer does not say: not a sign-out, an answer that
+    /// cannot be read.
+    logged_in: Option<bool>,
     auth_method: Option<String>,
     api_provider: Option<String>,
     subscription_type: Option<String>,
+}
+
+impl ClaudeAuthStatus {
+    fn personal(&self) -> bool {
+        self.logged_in == Some(true)
+            && self.auth_method.as_deref() == Some("claude.ai")
+            && self.api_provider.as_deref() == Some("firstParty")
+            && matches!(self.subscription_type.as_deref(), Some("pro") | Some("max"))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,32 +105,61 @@ fn guard_personal_subscription(claude_bin: &str) -> Result<()> {
         .env_remove(DEVICE_TOKEN_ENV)
         .output()
         .map_err(|error| {
-            Error::new(format!(
-                "cannot inspect Claude authentication before the Daycare turn: {error}"
-            ))
+            if error.kind() == ErrorKind::NotFound {
+                Error::new(claude_not_found(claude_bin))
+            } else {
+                Error::new(format!("could not run `claude auth status`: {error}"))
+            }
         })?;
-    if !output.status.success() {
-        return Err(Error::new(
-            "cannot verify a personal Claude subscription before the Daycare turn",
-        ));
+    let exit = match output.status.code() {
+        Some(code) => format!("exited with code {code}"),
+        None => "was stopped by a signal".to_string(),
+    };
+    personal_subscription_verdict(output.status.success(), &output.stdout, &exit)
+}
+
+/// `claude` could not be started. A bare name was looked up on PATH; a path
+/// came from `--claude-bin`, so PATH has nothing to do with it. The path is
+/// not repeated: a turn's error can be reported to the platform, and the
+/// owner knows the path they gave.
+fn claude_not_found(claude_bin: &str) -> String {
+    if claude_bin.contains('/') {
+        "Claude Code was not found at the path given with --claude-bin. Check that path, or \
+         leave --claude-bin out to use `claude` on PATH."
+            .to_string()
+    } else {
+        format!(
+            "Claude Code (`{claude_bin}`) was not found on PATH. Install it, or pass --claude-bin \
+             with its full path."
+        )
     }
-    let status: ClaudeAuthStatus = serde_json::from_slice(&output.stdout).map_err(|_| {
-        Error::new("Claude authentication status was not valid JSON; refusing the Daycare turn")
-    })?;
-    let personal = status.logged_in
-        && status.auth_method.as_deref() == Some("claude.ai")
-        && status.api_provider.as_deref() == Some("firstParty")
-        && matches!(
-            status.subscription_type.as_deref(),
-            Some("pro") | Some("max")
-        );
-    if !personal {
-        return Err(Error::new(
+}
+
+/// What `claude auth status --json` means for a Daycare turn, read the way
+/// enrollment's preflight reads it (`evaluate_auth_status` in `main.rs`): a
+/// signed-out Claude Code exits non-zero with JSON that says so, and any
+/// other failed exit is an answer that cannot be read, not a sign-out.
+fn personal_subscription_verdict(success: bool, stdout: &[u8], exit: &str) -> Result<()> {
+    let status = serde_json::from_slice::<ClaudeAuthStatus>(stdout).ok();
+    match status {
+        Some(status) if status.logged_in == Some(false) => Err(Error::new(
+            "Claude Code is not signed in. Run `claude`, then `/login`, and try again.",
+        )),
+        Some(status) if status.logged_in == Some(true) && !status.personal() => Err(Error::new(
             "Daycare currently requires a personal Claude Pro or Max subscription. Team and \
-             Enterprise accounts can inject server-managed instructions that Daycare cannot exclude",
-        ));
+                 Enterprise accounts can inject server-managed instructions that Daycare cannot \
+                 exclude. Sign in with a personal Pro or Max plan, or use Codex \
+                 (`--agent codex`).",
+        )),
+        Some(status) if success && status.personal() => Ok(()),
+        _ if !success => Err(Error::new(format!(
+            "Could not read Claude Code's sign-in: `claude auth status --json` {exit}. Run \
+             `claude` once, finish its setup, exit, and try again."
+        ))),
+        _ => Err(Error::new(
+            "Claude authentication status was not valid JSON; refusing the Daycare turn",
+        )),
     }
-    Ok(())
 }
 
 fn guard_managed_sources(sources: &ManagedClaudeSources) -> Result<()> {
@@ -220,7 +260,8 @@ fn managed_claude_error(path: &Path) -> Error {
     Error::new(format!(
         "refusing to run a Daycare turn because Claude enterprise policy is active at {}. \
          Managed CLAUDE.md instructions cannot be excluded from the child; use an unmanaged \
-         Claude installation for Daycare",
+         Claude installation for Daycare. This is usual on a work computer. Use a personal \
+         computer, or try Codex (`--agent codex`).",
         path.display()
     ))
 }
@@ -1094,7 +1135,127 @@ mod tests {
         );
         let error = guard_personal_subscription(fake.to_str().unwrap()).unwrap_err();
         assert!(error.message().contains("personal Claude Pro or Max"));
+        assert!(error.message().contains("`--agent codex`"), "{error}");
 
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// The owner is told what is wrong in words: no "os error 2" for a
+    /// missing `claude`, and a sign-in hint for a check that fails.
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_or_signed_out_claude_is_said_in_words() {
+        let root = scratch();
+        fs::create_dir_all(&root).unwrap();
+        let missing = root.join("no-such-claude");
+
+        let fake = root.join("claude");
+        crate::testdir::write_executable(
+            &fake,
+            "#!/bin/sh\nprintf '%s\\n' '{\"loggedIn\":false}'\nexit 1\n",
+        );
+        let error = guard_personal_subscription(fake.to_str().unwrap()).unwrap_err();
+        assert_eq!(
+            error.message(),
+            "Claude Code is not signed in. Run `claude`, then `/login`, and try again."
+        );
+
+        // A path from --claude-bin is not looked up on PATH, so the message
+        // does not say PATH.
+        let error = guard_personal_subscription(missing.to_str().unwrap()).unwrap_err();
+        assert!(
+            !error.message().contains("Claude Code (`claude`)"),
+            "{error}"
+        );
+        let error = guard_personal_subscription("/no/such/dir/claude").unwrap_err();
+        assert_eq!(
+            error.message(),
+            "Claude Code was not found at the path given with --claude-bin. Check that path, or \
+             leave --claude-bin out to use `claude` on PATH."
+        );
+        let error = guard_personal_subscription("daycare-test-no-such-claude").unwrap_err();
+        assert_eq!(
+            error.message(),
+            "Claude Code (`daycare-test-no-such-claude`) was not found on PATH. Install it, or \
+             pass --claude-bin with its full path."
+        );
+
+        let policy = root.join("managed-settings.json");
+        let error = managed_claude_error(&policy);
+        assert!(error.message().contains(&policy.display().to_string()));
+        assert!(
+            error.message().ends_with(
+                " This is usual on a work computer. Use a personal computer, or try Codex \
+                 (`--agent codex`)."
+            ),
+            "{error}"
+        );
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// The answer is read from stdout, as enrollment's preflight reads it: a
+    /// failed exit alone is not "not signed in".
+    #[test]
+    fn a_failed_auth_status_is_read_from_its_answer_not_its_exit() {
+        let personal = br#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max"}"#;
+        let team = br#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"team"}"#;
+        let exit = "exited with code 1";
+        let message = |success: bool, stdout: &[u8]| {
+            personal_subscription_verdict(success, stdout, exit)
+                .unwrap_err()
+                .message()
+                .to_string()
+        };
+        let signed_out =
+            "Claude Code is not signed in. Run `claude`, then `/login`, and try again.";
+        let unreadable =
+            "Could not read Claude Code's sign-in: `claude auth status --json` exited \
+                          with code 1. Run `claude` once, finish its setup, exit, and try again.";
+
+        personal_subscription_verdict(true, personal, exit).unwrap();
+        // Signed out says so, whatever the exit.
+        assert_eq!(message(false, br#"{"loggedIn":false}"#), signed_out);
+        assert_eq!(message(true, br#"{"loggedIn":false}"#), signed_out);
+        // A failed exit with no answer, or one that does not say, cannot be read.
+        for stdout in [
+            &b""[..],
+            b"Error: something broke",
+            br#"{"other":1}"#,
+            personal,
+        ] {
+            assert_eq!(
+                message(false, stdout),
+                unreadable,
+                "{}",
+                String::from_utf8_lossy(stdout)
+            );
+        }
+        // Another plan is refused as that, whatever the exit.
+        for success in [true, false] {
+            assert!(
+                message(success, team).contains("personal Claude Pro or Max"),
+                "{success}"
+            );
+        }
+        // A clean exit with no answer is still refused.
+        assert!(message(true, b"not json").contains("not valid JSON"));
+    }
+
+    /// The same reading through a real `claude` that exits non-zero.
+    #[cfg(unix)]
+    #[test]
+    fn a_claude_that_fails_without_saying_signed_out_is_not_called_signed_out() {
+        let root = scratch();
+        fs::create_dir_all(&root).unwrap();
+        let fake = root.join("claude");
+        crate::testdir::write_executable(&fake, "#!/bin/sh\necho 'config error' >&2\nexit 3\n");
+        let error = guard_personal_subscription(fake.to_str().unwrap()).unwrap_err();
+        assert_eq!(
+            error.message(),
+            "Could not read Claude Code's sign-in: `claude auth status --json` exited with code \
+             3. Run `claude` once, finish its setup, exit, and try again."
+        );
         fs::remove_dir_all(&root).ok();
     }
 }

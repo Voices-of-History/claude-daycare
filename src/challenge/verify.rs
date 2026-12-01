@@ -30,7 +30,10 @@
 //!
 //! **Claude Code.** There is no command that shows what a session will load
 //! before it starts. The owner checks `/status` and `/memory` (and `/mcp`)
-//! themselves; the runner prints exactly what to look for.
+//! themselves; the runner prints exactly what to look for. Both agents start
+//! on the brief by themselves, so these checks are made before `/exit` and
+//! before the typed yes: a check that shows something unapproved means the
+//! files are not sent.
 //!
 //! The challenge fixtures, `tests/fixtures/codex-prompt-input-challenge*.json`,
 //! are synthetic: the part kinds and texts of the 0.158 visit captures beside
@@ -122,22 +125,29 @@ pub struct CodexAllowed {
     pub base_instruction_overrides: Vec<String>,
 }
 
-/// The checks the owner makes once Claude Code starts.
+/// The checks the owner makes in Claude Code before anything is sent. The
+/// session starts on the brief by itself (`exclusion::OPENING_MESSAGE`), so
+/// there is no moment "before the work": the check comes before `/exit`,
+/// and a bad answer means the files are not sent.
 pub fn claude_manual_checks() -> Vec<String> {
     vec![
-        "Run /status and /memory. The only CLAUDE.md listed should be this folder's, written \
-         by Daycare, and no memory file you did not approve should be listed."
+        "Before you type /exit, run /status and /memory in Claude Code. The only CLAUDE.md \
+         listed should be this folder's, written by Daycare, and no memory file you did not \
+         approve should be listed."
             .into(),
-        "Run /mcp. Only the MCP servers you approved should be there.".into(),
-        "If anything else is listed, quit (Ctrl-D) before you start the work.".into(),
+        "Run /mcp there too. Only the MCP servers you approved should be there.".into(),
+        "If anything else is listed, do not send: do not type yes when you are asked to send \
+         the files."
+            .into(),
     ]
 }
 
-/// The one check the prompt cannot cover for Codex.
+/// The one check the prompt cannot cover for Codex, made before anything is
+/// sent (Codex too starts on the brief by itself).
 pub fn codex_manual_checks() -> Vec<String> {
     vec![
-        "Run /mcp once Codex starts. Only the MCP servers you approved should be there; quit \
-         before you start the work if anything else is."
+        "Before you type /exit, run /mcp in Codex. Only the MCP servers you approved should be \
+         there; if anything else is, do not type yes when you are asked to send the files."
             .into(),
     ]
 }

@@ -107,8 +107,9 @@ pub fn device_token(store: &dyn TokenStore, config: &Config) -> Result<String> {
     // A pre-migration install still has it under the bare device id.
     store.read(&config.device_id)?.ok_or_else(|| {
         Error::new(format!(
-            "no device token in the credential store for {}; run `daycare-runner enroll` again",
-            config.device_id
+            "no device token in the credential store for {}; run `{} enroll` again",
+            config.device_id,
+            crate::hints::runner()
         ))
     })
 }
@@ -131,10 +132,12 @@ pub fn resolve(
         Resolution::Use(identity_id) => activate(layout, store, config, &identities, &identity_id),
         Resolution::Create { name, kind, .. } => Err(Error::new(match kind {
             IdentityKind::General => format!(
-                "no general Claude on this machine yet; run `daycare-runner identity create --name {name} --general`"
+                "no general Claude on this machine yet; run `{} identity create --name {name} --general`",
+                crate::hints::runner()
             ),
             IdentityKind::Workspace => format!(
-                "no Claude for this project yet; run `daycare-runner identity create --name {name}`"
+                "no Claude for this project yet; run `{} identity create --name {name}`",
+                crate::hints::runner()
             ),
         })),
     }
@@ -199,8 +202,10 @@ fn read_identity_token(
         }
     }
     Err(Error::new(format!(
-        "no credential for {} in the credential store; run `daycare-runner identity create --name {}` to mint one",
-        identity.name, identity.name
+        "no credential for {} in the credential store; run `{} identity create --name {}` to mint one",
+        identity.name,
+        crate::hints::runner(),
+        identity.name
     )))
 }
 
@@ -363,7 +368,13 @@ mod tests {
             error.message().contains("no credential for Scout"),
             "{error}"
         );
-        assert!(error.message().contains("identity create"), "{error}");
+        assert!(
+            error.message().contains(&format!(
+                "run `{} identity create --name Scout` to mint one",
+                crate::hints::runner()
+            )),
+            "{error}"
+        );
     }
 
     #[test]

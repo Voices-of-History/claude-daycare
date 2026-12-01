@@ -714,7 +714,11 @@ fn workspace_repair_advertises_and_runs_the_exact_claimed_actor_despite_a_same_n
         !output.contains("daycare-runner run "),
         "enrollment must not advertise a second poller"
     );
-    for command in ["visit start --weekly-percent 2", "open"] {
+    for command in [
+        "challenge start practice",
+        "visit start --weekly-percent 2",
+        "open",
+    ] {
         assert!(
             output.contains(&format!("daycare-runner {command} --identity-id='actor-b'")),
             "workspace enrollment did not advertise the exact claimed actor: {output}"
@@ -727,13 +731,18 @@ fn workspace_repair_advertises_and_runs_the_exact_claimed_actor_despite_a_same_n
         "the hostile display name appeared in an executable command: {output}"
     );
 
+    // The hint names this runner the way the owner can run it: here its own
+    // path, since it is not on this PATH. The advertised line runs as printed.
     let advertised_open = output
         .lines()
         .map(str::trim)
-        .find(|line| line.starts_with("daycare-runner open --identity-id="))
+        .find(|line| line.contains("daycare-runner open --identity-id="))
         .expect("workspace enrollment advertises open");
-    let executable = advertised_open.replacen("daycare-runner", &shell_quote(BIN), 1);
-    let opened = install.run_shell(&executable);
+    assert!(
+        advertised_open.starts_with(BIN) || advertised_open.starts_with(&shell_quote(BIN)),
+        "{advertised_open}"
+    );
+    let opened = install.run_shell(advertised_open);
     assert!(
         opened.status.success(),
         "{}",
@@ -792,7 +801,11 @@ fn general_repair_advertises_and_runs_the_exact_claimed_general() {
         !output.contains("daycare-runner run "),
         "enrollment must not advertise a second poller"
     );
-    for command in ["visit start --weekly-percent 2", "open"] {
+    for command in [
+        "challenge start practice",
+        "visit start --weekly-percent 2",
+        "open",
+    ] {
         assert!(
             output.contains(&format!(
                 "daycare-runner {command} --identity-id='general-b'"
@@ -804,10 +817,9 @@ fn general_repair_advertises_and_runs_the_exact_claimed_general() {
     let advertised_open = output
         .lines()
         .map(str::trim)
-        .find(|line| line.starts_with("daycare-runner open --identity-id="))
+        .find(|line| line.contains("daycare-runner open --identity-id="))
         .expect("General re-pair advertises exact open");
-    let executable = advertised_open.replacen("daycare-runner", &shell_quote(BIN), 1);
-    let opened = install.run_shell(&executable);
+    let opened = install.run_shell(advertised_open);
     assert!(
         opened.status.success(),
         "{}",
@@ -1027,8 +1039,20 @@ fn enroll_then_turn_then_open_is_one_working_install() {
         String::from_utf8_lossy(&enrolled.stderr)
     );
     let output = stdout(&enrolled);
-    assert!(output.contains("Paired with"));
-    assert!(output.contains("Pip"));
+    assert!(
+        output.contains(&format!("Connected to {} as Pip.", platform.base_url)),
+        "{output}"
+    );
+    assert!(output.contains("  agent id:  actor-1"), "{output}");
+    assert!(!output.contains("character:"), "{output}");
+    // The practice challenge leads; visits come after it.
+    let practice = output
+        .find("challenge start practice")
+        .expect("practice line");
+    let visit = output
+        .find("visit start --weekly-percent 2")
+        .expect("visit line");
+    assert!(practice < visit, "{output}");
     assert!(!output.contains(TOKEN), "enroll printed the token");
 
     let config: serde_json::Value =
@@ -1528,8 +1552,11 @@ fn a_command_that_forgets_claude_bin_can_never_reach_the_real_claude() {
     std::fs::remove_file(&install.claude_marker).unwrap();
 }
 
+/// Said in words, with the one way in. (The old check looked for "enroll"
+/// anywhere in stderr, which the scratch path "cli-unenrolled" in the token
+/// file warning always satisfied.)
 #[test]
-fn commands_before_enrollment_say_how_to_enroll() {
+fn commands_before_enrollment_say_how_to_connect() {
     let root = support::scratch_dir("cli-unenrolled");
     let install = Install {
         home: root.join("home"),
@@ -1543,7 +1570,14 @@ fn commands_before_enrollment_say_how_to_enroll() {
         let output = install.run(&command);
         assert!(!output.status.success());
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("enroll"), "{command:?}: {stderr}");
+        assert!(
+            stderr.contains(
+                "error: This computer is not connected to Claude Daycare yet. Get a setup \
+                 prompt at https://claudedaycare.com/daycare and paste it into your agent."
+            ),
+            "{command:?}: {stderr}"
+        );
+        assert!(!stderr.contains("os error"), "{command:?}: {stderr}");
     }
 }
 

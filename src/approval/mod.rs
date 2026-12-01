@@ -109,15 +109,17 @@ impl Approval {
         let bytes = std::fs::read(&path)?;
         let approval: Approval = serde_json::from_slice(&bytes).map_err(|_| {
             Error::new(format!(
-                "{} is not a valid memory approval; run `daycare-runner memory setup` again",
-                path.display()
+                "{} is not a valid memory approval; run `{} memory setup` again",
+                path.display(),
+                crate::hints::runner()
             ))
         })?;
         if approval.version != APPROVAL_VERSION {
             return Err(Error::new(format!(
-                "{} has version {}, which this runner does not understand; run `daycare-runner memory setup` again",
+                "{} has version {}, which this runner does not understand; run `{} memory setup` again",
                 path.display(),
-                approval.version
+                approval.version,
+                crate::hints::runner()
             )));
         }
         Ok(Some(approval))
@@ -181,7 +183,8 @@ impl Reconciled {
         Err(Error::new(format!(
             "memory you approved has changed since you reviewed it, so the approval no longer \
              covers it:\n{list}\nReview it again with the daycare-memory-review skill, then run \
-             `daycare-runner memory setup --write <draft>` in your own terminal"
+             `{} memory setup --write <draft>` in your own terminal",
+            crate::hints::runner()
         )))
     }
 }
@@ -1003,6 +1006,13 @@ mod tests {
         assert_eq!(reconciled.approved[0].0.kind, Kind::Skill);
         let error = reconciled.require_reviewed().unwrap_err();
         assert!(error.message().contains("CLAUDE.md"), "{error}");
+        assert!(
+            error.message().contains(&format!(
+                "`{} memory setup --write <draft>`",
+                crate::hints::runner()
+            )),
+            "{error}"
+        );
         // And an old draft for the old content is refused too.
         let stale = draft_for(&inventory, "private");
         assert!(plan_from_draft(&stale, &after)

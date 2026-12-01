@@ -231,7 +231,9 @@ fn a_rejected_credential_surfaces_the_status_without_echoing_the_token() {
     assert_eq!(error.http_status(), Some(401));
     let message = error.message();
     assert!(message.contains("401"), "{message}");
-    assert!(message.contains("unknown device"), "{message}");
+    // The server's own words are left out: they name a "device token", which
+    // is nothing the owner did. The paragraph below says what most likely was.
+    assert!(!message.contains("unknown device"), "{message}");
     assert!(
         !message.contains("dev_token_abc"),
         "token leaked: {message}"
@@ -246,6 +248,15 @@ fn a_rejected_credential_surfaces_the_status_without_echoing_the_token() {
         message.contains("Pair again"),
         "the message names the cause but not the fix: {message}"
     );
+    // The way back is on the platform this client is connected to.
+    assert!(
+        message.ends_with(&format!(
+            "Get a setup prompt at {}/daycare/claudes/pair.",
+            platform.base_url.trim_end_matches('/')
+        )),
+        "{message}"
+    );
+    assert!(!message.contains("claudedaycare.com"), "{message}");
 }
 
 /// A 409 at enroll is not a 404, and the difference is what the user should do.

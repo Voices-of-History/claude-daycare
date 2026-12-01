@@ -9,6 +9,7 @@
 
 mod support;
 
+use daycare_runner::challenge::exclusion::OPENING_MESSAGE;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -435,6 +436,16 @@ fn an_interactive_claude_start_runs_the_printed_command_with_the_marker_and_no_t
         support::recorded_argv(&machine.root).is_empty(),
         "--print started the client"
     );
+    // The printed command starts on the brief too, so its note puts the
+    // check before sending.
+    let notes = strings(&printed["notes"]);
+    assert!(
+        notes.iter().any(|note| note
+            == "Claude starts on the brief by itself. Before you type /exit, run /status, \
+                /memory and /mcp in it: no CLAUDE.md outside this folder and no MCP server you \
+                did not approve should be listed. If one is, do not send the files."),
+        "{notes:?}"
+    );
 
     let out = machine.run(&[
         "challenge",
@@ -465,7 +476,25 @@ fn an_interactive_claude_start_runs_the_printed_command_with_the_marker_and_no_t
     assert_eq!(argv[0], "--settings");
     assert_eq!(argv[1], printed["settings_file"].as_str().unwrap());
     assert!(!PathBuf::from(&argv[1]).starts_with(machine.folder()));
-    assert!(argv.contains(&"--strict-mcp-config".to_string()));
+    // Claude Code starts on the brief: the opening message is the last
+    // argument, right after `--strict-mcp-config` (no value), and the
+    // variadic `--mcp-config` holds exactly one file.
+    assert_eq!(
+        argv[2..],
+        [
+            "--mcp-config",
+            printed["mcp_config_file"].as_str().unwrap(),
+            "--strict-mcp-config",
+            OPENING_MESSAGE,
+        ]
+    );
+    // The --print line ends with the message, quoted as one word.
+    let command = printed["launch"]["command"].as_str().unwrap();
+    assert!(
+        command.ends_with(&format!(" '--strict-mcp-config' '{OPENING_MESSAGE}'")),
+        "{command}"
+    );
+    assert_eq!(command.matches(OPENING_MESSAGE).count(), 1, "{command}");
     assert_eq!(
         PathBuf::from(support::recorded_cwd(&machine.root)),
         physical(&machine.folder())
@@ -518,7 +547,7 @@ fn an_interactive_claude_start_runs_the_printed_command_with_the_marker_and_no_t
 
 #[test]
 fn a_human_start_says_what_to_check_and_where_the_readings_are() {
-    let machine = Machine::new("launch-human");
+    let machine = Machine::with_claude("launch-human", "CLAUDE-SCREEN\n");
     let platform = platform();
     machine.enroll(&platform);
     let claude_bin = machine.claude_bin.to_str().unwrap().to_string();
@@ -534,7 +563,11 @@ fn a_human_start_says_what_to_check_and_where_the_readings_are() {
     assert!(out.status.success(), "{}", stderr(&out));
     let text = stdout(&out);
     for needle in [
-        "Run /status and /memory",
+        "Before you send anything, check Claude Code yourself:",
+        "- Before you type /exit, run /status and /memory in Claude Code.",
+        "- Run /mcp there too.",
+        "- If anything else is listed, do not send: do not type yes when you are asked to send \
+         the files.",
         "Starting Claude Code in",
         "Claude Code ended with exit code 0",
         "a reading, not a limit",
@@ -543,6 +576,77 @@ fn a_human_start_says_what_to_check_and_where_the_readings_are() {
         assert!(text.contains(needle), "missing {needle:?} in {text}");
     }
     assert!(!text.contains(TOKEN));
+
+    // What happens now: after the usage reading, before the agent's own
+    // output, in order. Run by hand, step 3 names the submit command.
+    let in_order = |text: &str, needles: &[&str]| {
+        let mut from = 0;
+        for needle in needles {
+            let at = text[from..]
+                .find(needle)
+                .unwrap_or_else(|| panic!("{needle:?} missing or out of order in {text}"));
+            from += at + needle.len();
+        }
+    };
+    // The seal checks come before sending, not before the work: the agent
+    // starts on the brief by itself, so there is no "before" to quit in.
+    for stale in [
+        "before you start the work",
+        "Ctrl-D",
+        "Once Claude Code starts",
+    ] {
+        assert!(!text.contains(stale), "{stale:?} in {text}");
+    }
+    in_order(
+        &text,
+        &[
+            "Before you send anything, check Claude Code yourself:",
+            "Usage reading before the session:",
+            "\nWhat happens now:\n",
+            "  1. Claude Code starts below and begins the challenge by itself. If it asks to \
+             trust this folder or to run a command, answer it.\n",
+            "  2. When it says it is done, make the checks above, then type /exit.\n",
+            " challenge submit c-1: it lists the files it would send. Type yes to send them, \
+             unless a check above showed something you did not approve.\n",
+            "Nothing is uploaded before step 3. To stop early, type /exit.\n",
+            "\nStarting Claude Code in ",
+            "CLAUDE-SCREEN",
+        ],
+    );
+
+    // In a challenge window, submit follows in the same window, and the
+    // window's marker does not reach the agent.
+    let out = machine.run_with(
+        &[("DAYCARE_CHALLENGE_WINDOW", "1")],
+        &[
+            "challenge",
+            "start",
+            "c-1",
+            "--agent",
+            "claude",
+            "--claude-bin",
+            &claude_bin,
+        ],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    in_order(
+        &text,
+        &[
+            "What happens now:",
+            "  3. This window then lists the files it would send. Type yes to send them, unless \
+             a check above showed something you did not approve.\n",
+            "Nothing is uploaded before step 3.",
+            "CLAUDE-SCREEN",
+        ],
+    );
+    assert!(!text.contains("challenge submit c-1:"), "{text}");
+    // The record says whether this is a practice challenge, so `challenge
+    // submit practice` can find a practice folder offline. `c-1` is not one.
+    let record = read_json(&machine.folder().join(".daycare-record.json"));
+    assert_eq!(record["practice"], false, "{record}");
+    let env = support::recorded_env(&machine.root);
+    assert!(!env.contains_key("DAYCARE_CHALLENGE_WINDOW"), "{env:?}");
 }
 
 #[test]
@@ -585,7 +689,21 @@ fn an_interactive_codex_start_proves_its_prompt_then_launches_and_records_a_fail
             .expect("no prompt-input run"),
     );
     assert_eq!(probe[..2], ["debug", "prompt-input"]);
-    assert_eq!(probe[2..probe.len() - 3], launch_args[4..]);
+    // The probe has the launch's switches, but not the opening message,
+    // which is the launch's last argument.
+    let last = launch_args.len() - 1;
+    assert_eq!(probe[2..probe.len() - 3], launch_args[4..last]);
+    assert_eq!(launch_args[last], OPENING_MESSAGE);
+    assert_eq!(
+        launch_args[..4],
+        [
+            "--cd",
+            result["folder"].as_str().unwrap(),
+            "--sandbox",
+            "workspace-write"
+        ]
+    );
+    assert!(!probe.iter().any(|arg| arg == OPENING_MESSAGE), "{probe:?}");
     assert_eq!(
         probe[probe.len() - 3..],
         [
@@ -607,6 +725,20 @@ fn an_interactive_codex_start_proves_its_prompt_then_launches_and_records_a_fail
             .iter()
             .any(|line| line.contains("this folder's AGENTS.md")),
         "{proven:?}"
+    );
+    // Codex starts on the brief by itself, so its /mcp check comes before
+    // sending, not before the work.
+    assert_eq!(
+        strings(&result["verification"]["manual"]),
+        [
+            "Before you type /exit, run /mcp in Codex. Only the MCP servers you approved should \
+          be there; if anything else is, do not type yes when you are asked to send the files."
+        ]
+    );
+    assert!(
+        stderr(&out).contains("Before you send anything, check Codex yourself:"),
+        "{}",
+        stderr(&out)
     );
 
     // Then the session: the same command, the marker, no token, no API key.

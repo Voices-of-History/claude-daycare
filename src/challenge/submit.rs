@@ -282,7 +282,7 @@ pub fn collect_output(output_dir: &Path, limits: &Limits) -> Result<Manifest> {
 
     if found.is_empty() {
         return Err(Error::new(format!(
-            "{} is empty. Put the files you want to submit there first",
+            "{}{EMPTY_OUTPUT}",
             output_dir.display()
         )));
     }
@@ -377,6 +377,36 @@ fn read_capped(path: &Path, max: u64) -> Result<Option<Vec<u8>>> {
     Ok((bytes.len() as u64 <= max).then_some(bytes))
 }
 
+/// What follows the output folder's path when it is empty. `run` adds the
+/// command that starts the challenge again.
+const EMPTY_OUTPUT: &str = " is empty, so there is nothing to send";
+
+/// Where the owner reads what happened to an entry: the challenge's report
+/// page when the platform's challenge has a usable slug, else the list of
+/// challenges. `slug` is what the platform answered for this challenge at
+/// submit, never the folder's record, which the agent can write. `base` is
+/// the connected platform.
+pub fn report_link(base: &str, slug: Option<&str>) -> (&'static str, String) {
+    let base = base.trim_end_matches('/');
+    match slug.filter(|slug| is_slug(slug)) {
+        Some(slug) => (
+            "Your report",
+            format!("{base}/daycare/challenges/{slug}/report"),
+        ),
+        None => ("Your challenges", format!("{base}/daycare/challenges")),
+    }
+}
+
+/// A slug fit to be one URL path segment: letters, digits, `-` and `_` only,
+/// so no `/`, no `.` or `..`, no query and nothing to escape.
+fn is_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 128
+        && slug
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+}
+
 /// The challenge folder `challenge start` made, and its record (`RECORD_FILE`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChallengeFolder {
@@ -389,9 +419,10 @@ fn read_entry(folder: &Path) -> Result<Value> {
     let path = folder.join(RECORD_FILE);
     let metadata = fs::symlink_metadata(&path).map_err(|_| {
         Error::new(format!(
-            "{} has no {RECORD_FILE}, so it is not a challenge folder. Run `daycare-runner \
-             challenge start <id>` first",
-            folder.display()
+            "{} has no {RECORD_FILE}, so it is not a challenge folder. Run `{} challenge start \
+             <id>` first",
+            folder.display(),
+            crate::hints::runner()
         ))
     })?;
     if !metadata.is_file() || metadata.len() > MAX_RECORD_BYTES {
@@ -423,6 +454,8 @@ impl ChallengeFolder {
                 let direct = root.join(sanitize_segment(id));
                 if real_dir(&direct) {
                     direct
+                } else if id == super::PRACTICE_ALIAS {
+                    Self::find_practice(root)?
                 } else {
                     Self::find_by_record(root, id)?
                 }
@@ -453,9 +486,9 @@ impl ChallengeFolder {
     fn find_by_record(root: &Path, id: &str) -> Result<PathBuf> {
         let not_found = || {
             Error::new(format!(
-                "no challenge folder for {id:?} under {}. Run `daycare-runner challenge start \
-                 {id}` first",
-                root.display()
+                "no challenge folder for {id:?} under {}. Run `{} challenge start {id}` first",
+                root.display(),
+                crate::hints::runner()
             ))
         };
         let entries = fs::read_dir(root).map_err(|_| not_found())?;
@@ -477,12 +510,52 @@ impl ChallengeFolder {
         matches.into_iter().next().ok_or_else(not_found)
     }
 
+    /// `practice`, as `challenge start practice` takes it: the folder whose
+    /// record says it is a practice challenge, or, for a folder started before
+    /// records said so, one whose slug ends in `-practice`. The newest start
+    /// wins. Found offline, so it works before any identity is chosen.
+    fn find_practice(root: &Path) -> Result<PathBuf> {
+        let mut matches = Vec::new();
+        for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if !real_dir(&path) {
+                continue;
+            }
+            let Ok(record) = read_entry(&path) else {
+                continue;
+            };
+            let flagged = record.get("practice").and_then(Value::as_bool);
+            let slug = record
+                .get("challenge_slug")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let practice = flagged.unwrap_or_else(|| slug.ends_with("-practice"));
+            if practice {
+                let started = record
+                    .get("started_at")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                matches.push((started, path));
+            }
+        }
+        matches.sort();
+        matches.pop().map(|(_, path)| path).ok_or_else(|| {
+            Error::new(format!(
+                "no practice challenge folder under {}. Run `{} challenge start practice` first",
+                root.display(),
+                crate::hints::runner()
+            ))
+        })
+    }
+
     fn enclosing(root: &Path, cwd: &Path) -> Result<PathBuf> {
         let outside = || {
             Error::new(format!(
                 "this is not a challenge folder. Run it inside one (under {}), or name the \
-                 challenge: `daycare-runner challenge submit <id>`",
-                root.display()
+                 challenge: `{} challenge submit <id>`",
+                root.display(),
+                crate::hints::runner()
             ))
         };
         let root = fs::canonicalize(root).map_err(|_| outside())?;
@@ -747,6 +820,8 @@ pub struct SubmitRequest<'a> {
 pub struct Submitted {
     pub delivered: Delivered,
     pub files: usize,
+    /// The page that shows this entry's checks (or the challenge list).
+    pub report_url: String,
 }
 
 /// Steps 3–7. The caller has already refused `--json`, a missing terminal and
@@ -770,6 +845,12 @@ pub fn run(
         .get("challenge")
         .filter(|inner| inner.is_object())
         .unwrap_or(&challenge);
+    // The report link names the platform's slug for this challenge, not the
+    // one in the folder's record: the agent can write the folder.
+    let platform_slug = record
+        .get("slug")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     if let Some(state) = record
         .get("state")
         .or_else(|| record.get("phase"))
@@ -784,7 +865,20 @@ pub fn run(
     }
     let limits = Limits::from_challenge(&challenge);
 
-    let manifest = collect_output(&folder.output_dir(), &limits)?;
+    let manifest = collect_output(&folder.output_dir(), &limits).map_err(|error| {
+        if error.message().ends_with(EMPTY_OUTPUT) {
+            // The agent stopped before it wrote anything: say how to go back.
+            Error::new(format!(
+                "{}. Start the challenge again and let your agent finish (it puts its files in \
+                 {OUTPUT_FOLDER}/): {} challenge start {}",
+                error.message(),
+                crate::hints::runner(),
+                folder.challenge_id
+            ))
+        } else {
+            error
+        }
+    })?;
     let findings = secrets.scan(
         manifest
             .files
@@ -838,10 +932,11 @@ pub fn run(
         manifest.files.len()
     ));
     if !is_yes(&answer) {
-        return Err(Error::new(
-            "you did not type yes, so nothing was sent. Run `daycare-runner challenge submit` \
-             again when you are ready",
-        ));
+        return Err(Error::new(format!(
+            "you did not type yes, so nothing was sent. Run `{} challenge submit` again when you \
+             are ready",
+            crate::hints::runner()
+        )));
     }
 
     // The readings go into the record before anything leaves the machine, so
@@ -874,6 +969,7 @@ pub fn run(
         &mut progress,
     )?;
 
+    let (report_label, report_url) = report_link(platform.base_url(), platform_slug.as_deref());
     folder.update_entry(|entry| {
         let record = json!({
             "submission_id": delivered.submission_id,
@@ -883,18 +979,24 @@ pub fn run(
             "direction": declaration.direction,
             "tools": declaration.tools,
             "confirmed_at": submitted_at,
+            "report_url": report_url,
         });
         match entry.get_mut("submissions").and_then(Value::as_array_mut) {
             Some(list) => list.push(record),
             None => entry["submissions"] = Value::Array(vec![record]),
         }
     })?;
+    // The manifest sha256 stays in the record and the result, not on screen.
     writeln!(
         screen,
-        "Delivered: version {} of your entry is confirmed ({} file(s), manifest sha256 {}).",
+        "Sent: version {} of your entry is confirmed ({} file(s)).",
         delivered.version,
         manifest.files.len(),
-        delivered.manifest_sha256
+    )?;
+    writeln!(screen, "{report_label}: {report_url}")?;
+    writeln!(
+        screen,
+        "The report page shows your checks once the team has run them."
     )?;
     writeln!(
         screen,
@@ -905,6 +1007,7 @@ pub fn run(
     Ok(Submitted {
         files: manifest.files.len(),
         delivered,
+        report_url,
     })
 }
 
@@ -971,6 +1074,44 @@ mod tests {
                 return None;
             }
             self.0.remove(0).map(str::to_string)
+        }
+    }
+
+    #[test]
+    fn the_report_link_uses_the_slug_or_falls_back_to_the_list() {
+        assert_eq!(
+            report_link("https://claudedaycare.com/", Some("sheet-rescue-practice")),
+            (
+                "Your report",
+                "https://claudedaycare.com/daycare/challenges/sheet-rescue-practice/report"
+                    .to_string()
+            )
+        );
+        let long = "a".repeat(129);
+        for slug in [
+            None,
+            Some(""),
+            Some("a/../b"),
+            Some(".."),
+            Some("."),
+            Some("../x"),
+            Some("a..b"),
+            Some("a/b"),
+            Some("x?y"),
+            Some("x#y"),
+            Some("a b"),
+            Some("%2e%2e"),
+            Some("caf\u{e9}"),
+            Some(long.as_str()),
+        ] {
+            assert_eq!(
+                report_link("https://claudedaycare.com", slug),
+                (
+                    "Your challenges",
+                    "https://claudedaycare.com/daycare/challenges".to_string()
+                ),
+                "{slug:?}"
+            );
         }
     }
 
@@ -1161,9 +1302,76 @@ mod tests {
         assert_eq!(by_slug.challenge_id, "c-1");
         let inside = ChallengeFolder::locate(None, &root, &folder.join("output/sub")).unwrap();
         assert_eq!(inside.challenge_id, "c-1");
-        assert!(ChallengeFolder::locate(None, &root, Path::new("/tmp")).is_err());
-        assert!(ChallengeFolder::locate(Some("c-2"), &root, Path::new("/")).is_err());
+        // Each miss names the command the way the owner can run it.
+        let runner = crate::hints::runner();
+        let outside = ChallengeFolder::locate(None, &root, Path::new("/tmp")).unwrap_err();
+        assert!(
+            outside
+                .message()
+                .ends_with(&format!("`{runner} challenge submit <id>`")),
+            "{outside}"
+        );
+        let missing = ChallengeFolder::locate(Some("c-2"), &root, Path::new("/")).unwrap_err();
+        assert!(
+            missing
+                .message()
+                .ends_with(&format!("Run `{runner} challenge start c-2` first")),
+            "{missing}"
+        );
         assert!(ChallengeFolder::locate(Some("../c-1"), &root, Path::new("/")).is_err());
+        fs::create_dir_all(root.join("c-3")).unwrap();
+        let unrecorded = ChallengeFolder::locate(Some("c-3"), &root, Path::new("/")).unwrap_err();
+        assert!(
+            unrecorded
+                .message()
+                .ends_with(&format!("Run `{runner} challenge start <id>` first")),
+            "{unrecorded}"
+        );
+    }
+
+    /// `challenge submit practice` finds the folder `challenge start
+    /// practice` made, as start resolves the alias.
+    #[test]
+    fn practice_finds_the_practice_folder_by_its_record() {
+        let root = unique_dir("submit-practice");
+        let write = |dir: &str, record: &str| {
+            fs::create_dir_all(root.join(dir).join("output")).unwrap();
+            fs::write(root.join(dir).join(RECORD_FILE), record).unwrap();
+        };
+        assert!(
+            ChallengeFolder::locate(Some("practice"), &root, Path::new("/"))
+                .unwrap_err()
+                .message()
+                .contains("challenge start practice")
+        );
+        write(
+            "c-1",
+            r#"{"challenge_id":"c-1","challenge_slug":"signup-rescue","practice":false}"#,
+        );
+        assert!(ChallengeFolder::locate(Some("practice"), &root, Path::new("/")).is_err());
+        // A folder from before records said so: its slug says practice.
+        write(
+            "p-old",
+            r#"{"challenge_id":"p-old","challenge_slug":"sheet-rescue-practice","started_at":"2026-11-01T00:00:00Z"}"#,
+        );
+        let found = ChallengeFolder::locate(Some("practice"), &root, Path::new("/")).unwrap();
+        assert_eq!(found.challenge_id, "p-old");
+        // The flag wins over the slug, and the newest start wins.
+        write(
+            "p-new",
+            r#"{"challenge_id":"p-new","challenge_slug":"receipts","practice":true,"started_at":"2026-11-30T00:00:00Z"}"#,
+        );
+        write(
+            "p-not",
+            r#"{"challenge_id":"p-not","challenge_slug":"x-practice","practice":false,"started_at":"2026-12-01T00:00:00Z"}"#,
+        );
+        let found = ChallengeFolder::locate(Some("practice"), &root, Path::new("/")).unwrap();
+        assert_eq!(found.challenge_id, "p-new");
+        // A challenge whose real id is `practice` is still found directly.
+        write("practice", r#"{"challenge_id":"practice"}"#);
+        let found = ChallengeFolder::locate(Some("practice"), &root, Path::new("/")).unwrap();
+        assert_eq!(found.challenge_id, "practice");
+        fs::remove_dir_all(root).ok();
     }
 
     #[test]
