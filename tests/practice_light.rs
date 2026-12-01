@@ -300,7 +300,10 @@ fn practice_is_recognised_by_the_flag_or_by_a_year_9999_close() {
         // The agent is not told about a meter/ this run never makes.
         let pointer = std::fs::read_to_string(m.folder("c-1").join("CLAUDE.md")).unwrap();
         assert!(!pointer.contains("meter/"), "{label}: {pointer}");
-        assert!(pointer.contains("Leave `.daycare-record.json` alone"), "{pointer}");
+        assert!(
+            pointer.contains("Leave `.daycare-record.json` alone"),
+            "{pointer}"
+        );
     }
 }
 
@@ -349,7 +352,10 @@ fn a_flag_of_false_on_a_year_9999_close_is_a_ranked_challenge_at_start() {
 #[test]
 fn practice_never_resolves_to_a_ranked_challenge_that_never_closes() {
     let (m, _p, _) = ready(RANKED_NINE, "pl-1-ranked-alias");
-    let out = m.run(&[], &["challenge", "start", "practice", "--agent", "claude"]);
+    let out = m.run(
+        &[],
+        &["challenge", "start", "practice", "--agent", "claude"],
+    );
     assert!(!out.status.success(), "{}", text(&out));
     assert!(
         text(&out).contains("there is no practice challenge open right now"),
@@ -409,16 +415,15 @@ fn json_start_for_practice_has_a_null_meter_and_practice_true() {
     // The checks are the window's: one, and optional.
     let manual = v["verification"]["manual"].as_array().unwrap();
     assert_eq!(manual.len(), 1, "{v}");
-    assert!(
-        manual[0].as_str().unwrap().starts_with("Optional: "),
-        "{v}"
-    );
+    assert!(manual[0].as_str().unwrap().starts_with("Optional: "), "{v}");
     // Under --full, every check, as for any other challenge.
     let full = m.start(&[], "claude", &["--json", "--full"]);
     let v: Value = serde_json::from_str(stdout(&full).trim()).unwrap();
     let manual = v["verification"]["manual"].as_array().unwrap();
     assert_eq!(manual.len(), 3, "{v}");
-    assert!(manual.iter().all(|c| !c.as_str().unwrap().starts_with("Optional")));
+    assert!(manual
+        .iter()
+        .all(|c| !c.as_str().unwrap().starts_with("Optional")));
 }
 
 #[test]
@@ -697,7 +702,14 @@ const FULL_STEP_2: &str =
 fn the_steps_outside_the_window_agree_with_the_practice_window() {
     let (m, _p, shape) = ready(BY_FLAG, "pl-4-window-steps");
     let start = |id: &str, extra: &[&str]| {
-        let mut args = vec!["challenge", "start", id, "--agent", "claude", "--new-window"];
+        let mut args = vec![
+            "challenge",
+            "start",
+            id,
+            "--agent",
+            "claude",
+            "--new-window",
+        ];
         args.extend_from_slice(extra);
         let out = m.run(&[], &args);
         assert!(out.status.success(), "{}", text(&out));
@@ -747,7 +759,11 @@ fn quickstart_steps_agree_with_the_practice_window() {
     let steps = window_steps(&out);
     assert_eq!(steps.len(), 3, "{}", stdout(&out));
     assert_eq!(steps[1], PRACTICE_STEP_2);
-    assert!(!stdout(&out).contains("make the checks"), "{}", stdout(&out));
+    assert!(
+        !stdout(&out).contains("make the checks"),
+        "{}",
+        stdout(&out)
+    );
 }
 
 // ---- 5. a real challenge is unchanged -------------------------------------
@@ -1109,7 +1125,11 @@ fn the_retry_hint_keeps_full_only_for_a_practice_run_kept_whole() {
         let asked = answers.len();
         let run = submit_run(&f, &p, full, answers);
         assert_eq!(run.asked.len(), asked, "{label}: {:?}", run.asked);
-        let error = run.result.as_ref().err().unwrap_or_else(|| panic!("{label} sent"));
+        let error = run
+            .result
+            .as_ref()
+            .err()
+            .unwrap_or_else(|| panic!("{label} sent"));
         assert_eq!(
             error.message(),
             format!(
@@ -1129,7 +1149,12 @@ fn the_retry_hint_keeps_full_only_for_a_practice_run_kept_whole() {
 #[test]
 fn an_empty_output_names_start_with_full_only_for_a_practice_run_kept_whole() {
     for (label, shape, full, start) in [
-        ("practice-full", BY_CLOSE, true, "challenge start c-1 --full"),
+        (
+            "practice-full",
+            BY_CLOSE,
+            true,
+            "challenge start c-1 --full",
+        ),
         ("practice", BY_CLOSE, false, "challenge start c-1"),
         ("real-full", REAL, true, "challenge start c-1"),
     ] {
@@ -1137,7 +1162,11 @@ fn an_empty_output_names_start_with_full_only_for_a_practice_run_kept_whole() {
         std::fs::remove_file(f.root().join("c-1/output/entry.html")).unwrap();
         let p = submit_platform(shape);
         let run = submit_run(&f, &p, full, vec![]);
-        let error = run.result.as_ref().err().unwrap_or_else(|| panic!("{label} sent"));
+        let error = run
+            .result
+            .as_ref()
+            .err()
+            .unwrap_or_else(|| panic!("{label} sent"));
         assert!(error.message().ends_with(start), "{label}: {error}");
         assert!(run.asked.is_empty(), "{label}: {:?}", run.asked);
     }

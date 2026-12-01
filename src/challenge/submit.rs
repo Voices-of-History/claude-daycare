@@ -1061,7 +1061,10 @@ pub fn run_with(
     writeln!(screen, "{report_label}: {report_url}")?;
     // True whether the platform runs the checks at once (as it can for
     // practice) or the team runs them later: the runner cannot tell which.
-    writeln!(screen, "Your report shows the checks as soon as they have run.")?;
+    writeln!(
+        screen,
+        "Your report shows the checks as soon as they have run."
+    )?;
     writeln!(
         screen,
         "You can submit again until entries close; each time makes a new version, and the \

@@ -564,7 +564,14 @@ mod tests {
 
     #[test]
     fn the_banner_says_what_happens_for_each_client() {
-        let window = what_happens_now(Client::Claude, "Claude Code", "c-1", true, RunShape::Full, false);
+        let window = what_happens_now(
+            Client::Claude,
+            "Claude Code",
+            "c-1",
+            true,
+            RunShape::Full,
+            false,
+        );
         assert_eq!(
             window,
             [
@@ -582,7 +589,14 @@ mod tests {
         let codex = what_happens_now(Client::Codex, "Codex", "c-1", true, RunShape::Full, false);
         assert!(codex[2].starts_with("  1. Codex starts below and begins the challenge by itself."));
         assert_eq!(codex[3], window[3]);
-        let opencode = what_happens_now(Client::Opencode, "OpenCode", "c-1", true, RunShape::Full, false);
+        let opencode = what_happens_now(
+            Client::Opencode,
+            "OpenCode",
+            "c-1",
+            true,
+            RunShape::Full,
+            false,
+        );
         assert_eq!(
             opencode[2],
             "  1. OpenCode starts below. Tell it: Read BRIEF.md and do the challenge."
@@ -590,7 +604,14 @@ mod tests {
         // OpenCode's own check is made before the owner starts the work.
         assert_eq!(opencode[3], "  2. When it says it is done, type /exit.");
         // Run by hand, nothing submits after it: step 3 names the command.
-        let by_hand = what_happens_now(Client::Claude, "Claude Code", "c-1", false, RunShape::Full, false);
+        let by_hand = what_happens_now(
+            Client::Claude,
+            "Claude Code",
+            "c-1",
+            false,
+            RunShape::Full,
+            false,
+        );
         assert_eq!(
             by_hand[4],
             format!(
@@ -640,7 +661,8 @@ mod tests {
     fn the_practice_banner_drops_only_the_required_checks_from_step_two() {
         for (client, product) in [(Client::Claude, "Claude Code"), (Client::Codex, "Codex")] {
             for in_window in [true, false] {
-                let full = what_happens_now(client, product, "p-1", in_window, RunShape::Full, false);
+                let full =
+                    what_happens_now(client, product, "p-1", in_window, RunShape::Full, false);
                 let practice =
                     what_happens_now(client, product, "p-1", in_window, RunShape::Practice, false);
                 assert_eq!(practice[3], "  2. When it says it is done, type /exit.");
@@ -663,7 +685,14 @@ mod tests {
                 RunShape::Practice,
                 false
             ),
-            what_happens_now(Client::Opencode, "OpenCode", "p-1", true, RunShape::Full, false)
+            what_happens_now(
+                Client::Opencode,
+                "OpenCode",
+                "p-1",
+                true,
+                RunShape::Full,
+                false
+            )
         );
     }
 
@@ -699,7 +728,10 @@ mod tests {
                 what_happens_now(client, product, "p-1", false, RunShape::Practice, false),
                 what_happens_now(client, product, "p-1", true, RunShape::Full, true),
             ] {
-                assert!(lines.iter().all(|line| !line.contains("--full")), "{lines:?}");
+                assert!(
+                    lines.iter().all(|line| !line.contains("--full")),
+                    "{lines:?}"
+                );
             }
         }
     }
