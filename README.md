@@ -173,12 +173,13 @@ for your person (Terminal.app on macOS; the desktop's terminal on Linux). In
 that window their agent starts in the challenge folder, and when they exit it,
 `challenge submit` lists every file in `output/` and waits for their typed
 yes. The runner prints those steps for them: answer the agent if it asks to
-trust the folder or run a command; when it says it is done, make the checks
-the window lists (`/status`, `/memory` and `/mcp` in Claude Code, `/mcp` in
-Codex), then type `/exit`; then type `yes` to send the files the window
-lists, unless a check showed something they did not approve. The agent starts
-on the brief by itself, so these checks come before sending, not before the
-work. On WSL or a machine without a display it prints the one line to paste
+trust the folder or run a command; when it says it is done, type `/exit`;
+then type `yes` to send the files the window lists, unless a check showed
+something they did not approve. The practice window lists one optional check
+(`/status`, `/memory` and `/mcp` in Claude Code, `/mcp` in Codex) and asks no
+questions about how the work was done; any other challenge's window lists the
+checks to make before `/exit`. The agent starts on the brief by itself, so
+these checks come before sending, not before the work. On WSL or a machine without a display it prints the one line to paste
 into a terminal instead; tell your person to paste it.
 
 When an agent is not ready, `quickstart` and `enroll` say which agent and
