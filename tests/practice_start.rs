@@ -466,6 +466,7 @@ Run this yourself, in your own terminal:
 - Only output/ is ever uploaded, and only after you type yes.
 - A program running as you can still read what you can read. Your account of how the work was done is self-reported.
 - Deny rules bind Claude's file tools, not shell commands.
+- If Claude Code asks whether you trust this folder, choose "Yes, I trust this folder" (the highlighted "No, exit" ends the session).
 - Claude starts on the brief by itself. Before you type /exit, run /status, /memory and /mcp in it: no CLAUDE.md outside this folder and no MCP server you did not approve should be listed. If one is, do not send the files.
 "#;
 
@@ -484,6 +485,7 @@ Run this yourself, in your own terminal:
 - Only output/ is ever uploaded, and only after you type yes.
 - A program running as you can still read what you can read.
 - Deny rules bind Claude's file tools, not shell commands.
+- If Claude Code asks whether you trust this folder, choose "Yes, I trust this folder" (the highlighted "No, exit" ends the session).
 - Claude starts on the brief by itself. Optional: before you type /exit, run /status, /memory and /mcp in it to see what this session loaded. If it lists anything you did not approve, do not type yes.
 "#;
 

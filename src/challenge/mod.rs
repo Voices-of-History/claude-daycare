@@ -602,6 +602,8 @@ pub fn start_with(request: StartRequest<'_>, full: bool, out: Out) -> Result<()>
 
 /// `--print`'s notes. A practice run asks for no account of the work and
 /// makes Claude Code's check optional, as its window does; every caveat stays.
+/// The pasted command starts Claude Code with no banner of Daycare's, so the
+/// answer to its trust question is a note here too (`CLAUDE_TRUST_STEP`).
 fn notes(client: Client, shape: RunShape) -> Vec<&'static str> {
     let practice = shape.is_practice();
     let mut notes = vec![
@@ -617,6 +619,7 @@ fn notes(client: Client, shape: RunShape) -> Vec<&'static str> {
     match client {
         Client::Claude => notes.extend([
             "Deny rules bind Claude's file tools, not shell commands.",
+            launch::CLAUDE_TRUST_STEP,
             if practice {
                 "Claude starts on the brief by itself. Optional: before you type /exit, run \
                  /status, /memory and /mcp in it to see what this session loaded. If it lists \
@@ -647,6 +650,31 @@ fn notes(client: Client, shape: RunShape) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pasted command starts Claude Code with no banner, so `--print`
+    /// says which answer to its trust question to choose, for practice and
+    /// full alike. Codex's and OpenCode's notes say nothing about it.
+    #[test]
+    fn print_notes_answer_the_trust_question_for_claude_code_only() {
+        for shape in [RunShape::Full, RunShape::Practice] {
+            let claude = notes(Client::Claude, shape);
+            assert_eq!(
+                claude
+                    .iter()
+                    .filter(|note| **note == launch::CLAUDE_TRUST_STEP)
+                    .count(),
+                1,
+                "{claude:?}"
+            );
+            for client in [Client::Codex, Client::Opencode] {
+                let other = notes(client, shape);
+                assert!(
+                    !other.iter().any(|note| note.contains("trust this folder")),
+                    "{other:?}"
+                );
+            }
+        }
+    }
 
     /// Only the platform's answer makes a run practice, and `--full` undoes
     /// it; `--full` on any other challenge changes nothing.
