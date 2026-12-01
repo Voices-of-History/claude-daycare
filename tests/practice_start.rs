@@ -340,7 +340,7 @@ Usage reading before the session: 64% of the weekly allowance used. It is a read
 This is not a terminal, so Claude Code may not start as an interactive session. Run `challenge start` in your own terminal, or use --print and run the command yourself.
 
 What happens now:
-  1. Claude Code starts below and begins the challenge by itself. If it asks to trust this folder or to run a command, answer it.
+  1. Claude Code starts below and begins the challenge by itself. If Claude Code asks whether you trust this folder, choose "Yes, I trust this folder" (the highlighted "No, exit" ends the session). If it asks to run a command, answer it.
   2. When it says it is done, make the checks above, then type /exit.
   3. Then run {RUNNER} challenge submit c-1: it lists the files it would send. Type yes to send them, unless a check above showed something you did not approve.
 Nothing is uploaded before step 3. To stop early, type /exit.
@@ -384,7 +384,7 @@ Usage reading before the session: 64% of the weekly allowance used. It is a read
 This is not a terminal, so Claude Code may not start as an interactive session. Run `challenge start` in your own terminal, or use --print and run the command yourself.
 
 What happens now:
-  1. Claude Code starts below and begins the challenge by itself. If it asks to trust this folder or to run a command, answer it.
+  1. Claude Code starts below and begins the challenge by itself. If Claude Code asks whether you trust this folder, choose "Yes, I trust this folder" (the highlighted "No, exit" ends the session). If it asks to run a command, answer it.
   2. When it says it is done, make the checks above, then type /exit.
   3. This window then lists the files it would send. Type yes to send them, unless a check above showed something you did not approve.
 Nothing is uploaded before step 3. To stop early, type /exit.
@@ -510,7 +510,7 @@ const PRACTICE_CLAUDE_BY_HAND: &str = r#"Set up Sheet Rescue practice in {ROOT}/
 This is not a terminal, so Claude Code may not start as an interactive session. Run `challenge start` in your own terminal, or use --print and run the command yourself.
 
 What happens now:
-  1. Claude Code starts below and begins the challenge by itself. If it asks to trust this folder or to run a command, answer it.
+  1. Claude Code starts below and begins the challenge by itself. If Claude Code asks whether you trust this folder, choose "Yes, I trust this folder" (the highlighted "No, exit" ends the session). If it asks to run a command, answer it.
   2. When it says it is done, type /exit.
   3. Then run {RUNNER} challenge submit p-1: it lists the files it would send. Type yes to send them, unless a check above showed something you did not approve.
 Nothing is uploaded before step 3. To stop early, type /exit.
@@ -545,7 +545,7 @@ const PRACTICE_CLAUDE_IN_WINDOW: &str = r#"Set up Sheet Rescue practice in {ROOT
 This is not a terminal, so Claude Code may not start as an interactive session. Run `challenge start` in your own terminal, or use --print and run the command yourself.
 
 What happens now:
-  1. Claude Code starts below and begins the challenge by itself. If it asks to trust this folder or to run a command, answer it.
+  1. Claude Code starts below and begins the challenge by itself. If Claude Code asks whether you trust this folder, choose "Yes, I trust this folder" (the highlighted "No, exit" ends the session). If it asks to run a command, answer it.
   2. When it says it is done, type /exit.
   3. This window then lists the files it would send. Type yes to send them, unless a check above showed something you did not approve.
 Nothing is uploaded before step 3. To stop early, type /exit.

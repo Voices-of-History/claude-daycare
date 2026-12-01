@@ -5379,13 +5379,16 @@ fn open_challenge_window(window: &ChallengeWindow<'_>, out: Out) -> Result<()> {
 /// What the owner does once the challenge window is open. Claude Code and
 /// Codex start on the brief by themselves; OpenCode is told to. `practice` is
 /// a practice run without `--full`: its window makes its one check optional,
-/// so step 2 asks for none, as the window's own step 2 does.
+/// so step 2 asks for none, as the window's own step 2 does. Claude Code's
+/// step 1 says which answer to its trust question keeps the session going,
+/// in the window's own words (`CLAUDE_TRUST_STEP`); Codex keeps the general
+/// sentence.
 struct WindowSteps {
     /// The line after "Opened a new … window".
     switch: String,
     /// The line after the paste command, when no window opened.
     lead: String,
-    numbered: Vec<&'static str>,
+    numbered: Vec<String>,
 }
 
 fn challenge_window_steps(agent: AgentKind, practice: bool) -> WindowSteps {
@@ -5397,18 +5400,27 @@ fn challenge_window_steps(agent: AgentKind, practice: bool) -> WindowSteps {
         // `/memory`, `/mcp`) come before /exit and the typed yes.
         AgentKind::Claude | AgentKind::Codex => {
             let product = product_name(agent);
+            let answer = if matches!(agent, AgentKind::Claude) {
+                format!(
+                    "{} If it asks to run a command, answer it.",
+                    daycare_runner::challenge::launch::CLAUDE_TRUST_STEP
+                )
+            } else {
+                "If it asks to trust the folder or to run a command, answer it.".to_string()
+            };
             WindowSteps {
                 switch: format!("Switch to it. {product} starts on the brief there by itself."),
                 lead: format!("{product} starts on the brief by itself."),
                 numbered: vec![
-                    "If it asks to trust the folder or to run a command, answer it.",
+                    answer,
                     if practice {
-                        "When it says it is done, type /exit."
+                        "When it says it is done, type /exit.".to_string()
                     } else {
                         "When it says it is done, make the checks the window lists, then type \
                          /exit."
+                            .to_string()
                     },
-                    SEND,
+                    SEND.to_string(),
                 ],
             }
         }
@@ -5421,7 +5433,10 @@ fn challenge_window_steps(agent: AgentKind, practice: bool) -> WindowSteps {
                     "Switch to it, and tell {product}: Read BRIEF.md and do the challenge."
                 ),
                 lead: format!("Then tell {product}: Read BRIEF.md and do the challenge."),
-                numbered: vec!["When it says it is done, type /exit.", SEND],
+                numbered: vec![
+                    "When it says it is done, type /exit.".to_string(),
+                    SEND.to_string(),
+                ],
             }
         }
     }
@@ -7413,7 +7428,20 @@ mod tests {
     /// said to start on the brief by themselves.
     #[test]
     fn only_claude_code_and_codex_start_on_the_brief_by_themselves() {
-        for kind in [AgentKind::Claude, AgentKind::Codex] {
+        // Claude Code's trust question highlights "No, exit", so its step 1
+        // says which answer to choose; Codex keeps the general sentence.
+        for (kind, first) in [
+            (
+                AgentKind::Claude,
+                "If Claude Code asks whether you trust this folder, choose \"Yes, I trust this \
+                 folder\" (the highlighted \"No, exit\" ends the session). If it asks to run a \
+                 command, answer it.",
+            ),
+            (
+                AgentKind::Codex,
+                "If it asks to trust the folder or to run a command, answer it.",
+            ),
+        ] {
             let steps = challenge_window_steps(kind, false);
             let product = product_name(kind);
             assert_eq!(
@@ -7429,7 +7457,7 @@ mod tests {
             assert_eq!(
                 steps.numbered,
                 [
-                    "If it asks to trust the folder or to run a command, answer it.",
+                    first,
                     "When it says it is done, make the checks the window lists, then type /exit.",
                     "The window then lists the files it would send. Type yes to send them, \
                      unless a check the window lists showed something you did not approve.",
