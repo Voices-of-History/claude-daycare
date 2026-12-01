@@ -186,29 +186,94 @@ fn practice_checks(client: Client, verification: &Verification) -> Vec<String> {
 /// readings are never taken for a practice run's. Only Daycare's two
 /// readings go, then the folder if nothing else is in it. A link or a file
 /// in `meter/`'s place is removed itself, never followed.
+///
+/// Every step works inside a directory already opened without following a
+/// link, never through a path: a process still running in the folder cannot
+/// swap `meter/` for a link between a check and a removal, and so cannot
+/// point a removal outside the folder. A failure names the folder.
 pub fn remove_stale_meter(folder: &Path) -> Result<()> {
-    let dir = folder.join(meter::METER_DIR);
-    let metadata = match std::fs::symlink_metadata(&dir) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
+    remove_meter_in(folder).map_err(|error| {
+        Error::new(format!(
+            "could not remove the usage readings an earlier run left in {}: {error}",
+            folder.join(meter::METER_DIR).display()
+        ))
+    })
+}
+
+fn remove_meter_in(folder: &Path) -> std::io::Result<()> {
+    use std::io::ErrorKind::NotFound;
+    let folder_fd = at::open_dir(None, &at::c_name(folder.as_os_str())?)?;
+    let meter_name = at::c_name(meter::METER_DIR.as_ref())?;
+    let meter_fd = match at::open_dir(Some(&folder_fd), &meter_name) {
+        Ok(fd) => fd,
+        Err(error) if error.kind() == NotFound => return Ok(()),
+        // A link or a file in meter/'s place: it goes, never what it names.
+        Err(error) if at::not_a_directory(&error) => {
+            return match at::unlink(&folder_fd, &meter_name, false) {
+                Err(error) if error.kind() != NotFound => Err(error),
+                _ => Ok(()),
+            };
+        }
+        Err(error) => return Err(error),
     };
-    if !metadata.is_dir() {
-        std::fs::remove_file(&dir)?;
-        return Ok(());
-    }
-    for name in [meter::START_FILE, meter::END_FILE] {
-        let path = folder.join(name);
-        match std::fs::symlink_metadata(&path) {
-            Ok(metadata) if !metadata.is_dir() => std::fs::remove_file(&path)?,
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+    for reading in [meter::START_FILE, meter::END_FILE] {
+        let name = Path::new(reading).file_name().unwrap_or_default();
+        let name = at::c_name(name)?;
+        match at::unlink(&meter_fd, &name, false) {
+            Ok(()) => {}
+            Err(error) if error.kind() == NotFound => {}
+            // A directory by that name is not a reading: it stays.
+            Err(_) if at::open_dir(Some(&meter_fd), &name).is_ok() => {}
+            Err(error) => return Err(error),
         }
     }
-    // Anything else in it is not Daycare's: the folder stays with it.
-    let _ = std::fs::remove_dir(&dir);
+    drop(meter_fd);
+    // Anything else in it is not Daycare's: the folder stays with it. This
+    // removes only an empty directory, never through a link.
+    let _ = at::unlink(&folder_fd, &meter_name, true);
     Ok(())
+}
+
+/// The calls `remove_stale_meter` makes relative to an open directory.
+mod at {
+    use std::ffi::{CStr, CString, OsStr};
+    use std::io;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    pub fn c_name(name: &OsStr) -> io::Result<CString> {
+        CString::new(name.as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+    }
+
+    /// Open a directory (relative to `at`, if given), never through a link
+    /// in its last part.
+    pub fn open_dir(at: Option<&OwnedFd>, name: &CStr) -> io::Result<OwnedFd> {
+        let dir = at.map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd);
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: `name` is NUL-terminated, and `dir` is open or AT_FDCWD.
+        let fd = unsafe { libc::openat(dir, name.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `fd` was opened just now, and nothing else owns it.
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
+    /// `open_dir` found a link, or something that is not a directory.
+    pub fn not_a_directory(error: &io::Error) -> bool {
+        matches!(error.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP))
+    }
+
+    /// Remove `name` inside `dir`: a file or a link itself, never what a link
+    /// names, or with `directory` an empty directory.
+    pub fn unlink(dir: &OwnedFd, name: &CStr, directory: bool) -> io::Result<()> {
+        let flags = if directory { libc::AT_REMOVEDIR } else { 0 };
+        // SAFETY: `name` is NUL-terminated, and `dir` is open.
+        if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), flags) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
 }
 
 fn reading_summary(reading: &Reading) -> String {
@@ -746,6 +811,49 @@ mod tests {
             std::fs::read_to_string(outside.join("start.json")).unwrap(),
             "kept"
         );
+
+        // A plain file in meter/'s place goes too.
+        std::fs::write(folder.join("meter"), "not a folder").unwrap();
+        remove_stale_meter(&folder).unwrap();
+        assert!(std::fs::symlink_metadata(folder.join("meter")).is_err());
+
+        // A directory named like a reading is not one: it stays, and so does
+        // meter/ around it.
+        std::fs::create_dir_all(folder.join("meter/start.json")).unwrap();
+        std::fs::write(folder.join("meter/end.json"), "{}").unwrap();
+        remove_stale_meter(&folder).unwrap();
+        assert!(folder.join("meter/start.json").is_dir());
+        assert!(!folder.join("meter/end.json").exists());
+        std::fs::remove_dir_all(folder.join("meter")).unwrap();
+        std::fs::remove_dir_all(base).ok();
+    }
+
+    /// A reading that cannot be removed stops the start with the folder
+    /// named, not a bare OS error.
+    #[test]
+    fn a_stale_meter_that_cannot_be_removed_says_where() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root removes it anyway
+        }
+        let base = crate::testdir::unique_dir("daycare-stale-meter-locked");
+        let folder = base.join("p-1");
+        std::fs::create_dir_all(folder.join("meter")).unwrap();
+        std::fs::write(folder.join("meter/start.json"), "{}").unwrap();
+        let locked = std::fs::Permissions::from_mode(0o500);
+        std::fs::set_permissions(folder.join("meter"), locked).unwrap();
+        let error = remove_stale_meter(&folder).unwrap_err();
+        let open = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(folder.join("meter"), open).unwrap();
+        assert!(
+            error.message().starts_with(&format!(
+                "could not remove the usage readings an earlier run left in {}: ",
+                folder.join("meter").display()
+            )),
+            "{error}"
+        );
+        assert!(folder.join("meter/start.json").is_file());
         std::fs::remove_dir_all(base).ok();
     }
 
