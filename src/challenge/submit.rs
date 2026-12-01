@@ -419,9 +419,10 @@ fn read_entry(folder: &Path) -> Result<Value> {
     let path = folder.join(RECORD_FILE);
     let metadata = fs::symlink_metadata(&path).map_err(|_| {
         Error::new(format!(
-            "{} has no {RECORD_FILE}, so it is not a challenge folder. Run `daycare-runner \
-             challenge start <id>` first",
-            folder.display()
+            "{} has no {RECORD_FILE}, so it is not a challenge folder. Run `{} challenge start \
+             <id>` first",
+            folder.display(),
+            crate::hints::runner()
         ))
     })?;
     if !metadata.is_file() || metadata.len() > MAX_RECORD_BYTES {
@@ -485,9 +486,9 @@ impl ChallengeFolder {
     fn find_by_record(root: &Path, id: &str) -> Result<PathBuf> {
         let not_found = || {
             Error::new(format!(
-                "no challenge folder for {id:?} under {}. Run `daycare-runner challenge start \
-                 {id}` first",
-                root.display()
+                "no challenge folder for {id:?} under {}. Run `{} challenge start {id}` first",
+                root.display(),
+                crate::hints::runner()
             ))
         };
         let entries = fs::read_dir(root).map_err(|_| not_found())?;
@@ -552,8 +553,9 @@ impl ChallengeFolder {
         let outside = || {
             Error::new(format!(
                 "this is not a challenge folder. Run it inside one (under {}), or name the \
-                 challenge: `daycare-runner challenge submit <id>`",
-                root.display()
+                 challenge: `{} challenge submit <id>`",
+                root.display(),
+                crate::hints::runner()
             ))
         };
         let root = fs::canonicalize(root).map_err(|_| outside())?;
@@ -930,10 +932,11 @@ pub fn run(
         manifest.files.len()
     ));
     if !is_yes(&answer) {
-        return Err(Error::new(
-            "you did not type yes, so nothing was sent. Run `daycare-runner challenge submit` \
-             again when you are ready",
-        ));
+        return Err(Error::new(format!(
+            "you did not type yes, so nothing was sent. Run `{} challenge submit` again when you \
+             are ready",
+            crate::hints::runner()
+        )));
     }
 
     // The readings go into the record before anything leaves the machine, so
@@ -1299,9 +1302,31 @@ mod tests {
         assert_eq!(by_slug.challenge_id, "c-1");
         let inside = ChallengeFolder::locate(None, &root, &folder.join("output/sub")).unwrap();
         assert_eq!(inside.challenge_id, "c-1");
-        assert!(ChallengeFolder::locate(None, &root, Path::new("/tmp")).is_err());
-        assert!(ChallengeFolder::locate(Some("c-2"), &root, Path::new("/")).is_err());
+        // Each miss names the command the way the owner can run it.
+        let runner = crate::hints::runner();
+        let outside = ChallengeFolder::locate(None, &root, Path::new("/tmp")).unwrap_err();
+        assert!(
+            outside
+                .message()
+                .ends_with(&format!("`{runner} challenge submit <id>`")),
+            "{outside}"
+        );
+        let missing = ChallengeFolder::locate(Some("c-2"), &root, Path::new("/")).unwrap_err();
+        assert!(
+            missing
+                .message()
+                .ends_with(&format!("Run `{runner} challenge start c-2` first")),
+            "{missing}"
+        );
         assert!(ChallengeFolder::locate(Some("../c-1"), &root, Path::new("/")).is_err());
+        fs::create_dir_all(root.join("c-3")).unwrap();
+        let unrecorded = ChallengeFolder::locate(Some("c-3"), &root, Path::new("/")).unwrap_err();
+        assert!(
+            unrecorded
+                .message()
+                .ends_with(&format!("Run `{runner} challenge start <id>` first")),
+            "{unrecorded}"
+        );
     }
 
     /// `challenge submit practice` finds the folder `challenge start

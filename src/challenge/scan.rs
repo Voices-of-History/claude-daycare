@@ -913,10 +913,10 @@ pub fn refusal(findings: &[Finding]) -> String {
             finding.kind.describe()
         ));
     }
-    text.push_str(
-        "Take it out of those files (or remove the files), then run `daycare-runner challenge \
-         submit` again",
-    );
+    text.push_str(&format!(
+        "Take it out of those files (or remove the files), then run `{} challenge submit` again",
+        crate::hints::runner()
+    ));
     text
 }
 
@@ -950,6 +950,14 @@ mod tests {
         let message = refusal(&findings);
         assert!(message.contains("output/notes/run.md"), "{message}");
         assert!(!message.contains(DEVICE), "{message}");
+        // The command is named the way the owner can run it.
+        assert!(
+            message.ends_with(&format!(
+                "then run `{} challenge submit` again",
+                crate::hints::runner()
+            )),
+            "{message}"
+        );
         // In a file name too.
         assert_eq!(
             set.scan_file(&format!("{DEVICE}.txt"), b"clean")[0].kind,

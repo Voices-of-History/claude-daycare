@@ -2025,7 +2025,10 @@ fn identity_command(
                 .collect();
             out.emit(json!({ "ok": true, "identities": rows }), || {
                 if identities.all().is_empty() {
-                    println!("No Claudes on this machine yet. `daycare-runner enroll` pairs the first one.");
+                    println!(
+                        "No Claudes on this machine yet. `{} enroll` pairs the first one.",
+                        daycare_runner::hints::runner()
+                    );
                     return;
                 }
                 for identity in identities.all() {
@@ -2038,9 +2041,9 @@ fn identity_command(
                             .as_ref()
                             .map(|path| path.display().to_string())
                             .or_else(|| {
-                                identity.display_workspace_label().map(|label| {
-                                    format!("{label} (unbound on this machine)")
-                                })
+                                identity
+                                    .display_workspace_label()
+                                    .map(|label| format!("{label} (unbound on this machine)"))
                             })
                             .unwrap_or_else(|| "—".to_string())
                     );
@@ -2926,7 +2929,8 @@ fn visit_command(
                         println!("  visit:  {}", record.visit_id);
                         println!("  turns:  {} so far", record.ledger.turns_used);
                         println!(
-                            "  recall: daycare-runner visit recall --visit {}",
+                            "  recall: {} visit recall --visit {}",
+                            daycare_runner::hints::runner(),
                             record.visit_id
                         );
                     },
@@ -3084,7 +3088,8 @@ fn visit_command(
                         println!("  budget: {}", describe_duration(secs));
                     }
                     println!(
-                        "  recall: daycare-runner visit recall --visit {}",
+                        "  recall: {} visit recall --visit {}",
+                        daycare_runner::hints::runner(),
                         record.visit_id
                     );
                     println!("\n{sleep_note}");
@@ -3215,7 +3220,10 @@ fn visit_command(
             let visits = VisitRecord::list(layout)?;
             out.emit(json!({ "ok": true, "visits": &visits }), || {
                 if visits.is_empty() {
-                    println!("No visits yet. `daycare-runner visit start` sends your agent.");
+                    println!(
+                        "No visits yet. `{} visit start` sends your agent.",
+                        daycare_runner::hints::runner()
+                    );
                     return;
                 }
                 for visit in &visits {
@@ -3536,8 +3544,9 @@ fn run_visit(
                 eprintln!("error: {error}");
                 eprintln!(
                     "The platform needs a newer daycare-runner, so this visit is stopping. \
-                     That is not a failed turn. Update the runner (`daycare-runner update`, \
-                     or run the command above if the platform gave one), then start a visit again."
+                     That is not a failed turn. Update the runner (`{} update`, \
+                     or run the command above if the platform gave one), then start a visit again.",
+                    daycare_runner::hints::runner()
                 );
                 break (LocalEndReason::Interrupted, None);
             }
@@ -3947,8 +3956,9 @@ fn settle_prior_visit_delivery(
                         eprintln!(
                             "visit {visit_id} was still marked active here but its runner had exited; recorded the \
                              server's end ({}) and answered the recall. Finish its homecoming later with \
-                             `daycare-runner visit run --visit {visit_id}`.",
-                            wire_reason.as_str()
+                             `{} visit run --visit {visit_id}`.",
+                            wire_reason.as_str(),
+                            daycare_runner::hints::runner()
                         );
                         settled = true;
                     }
@@ -4884,7 +4894,11 @@ fn library_skill_install(
             for path in &paths {
                 println!("  {}", path.display());
             }
-            println!("Start a new agent session to use it. Remove it with `daycare-runner skill uninstall {}`.", want.name);
+            println!(
+                "Start a new agent session to use it. Remove it with `{} skill uninstall {}`.",
+                daycare_runner::hints::runner(),
+                want.name
+            );
         },
     );
     Ok(())

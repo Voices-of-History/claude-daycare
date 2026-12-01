@@ -918,6 +918,21 @@ fn anything_but_a_typed_yes_sends_nothing() {
             "{error}"
         );
     }
+    // A typed no names the submit the way the owner can run it.
+    let (result, _) = submit_with(
+        &machine,
+        &platform,
+        &SecretSet::new(),
+        &mut Scripted(vec!["light", "", "no"]),
+    );
+    assert_eq!(
+        result.unwrap_err().message(),
+        format!(
+            "you did not type yes, so nothing was sent. Run `{} challenge submit` again when you \
+             are ready",
+            daycare_runner::hints::runner()
+        )
+    );
     assert!(!method_paths(&platform)
         .iter()
         .any(|path| path.contains("/submissions")));
