@@ -988,6 +988,15 @@ fn practice_submit_asks_only_yes_and_sends_a_fixed_declaration_without_meter() {
         assert!(body.get("meter").is_none(), "{body}");
         assert!(!body.to_string().contains("used_percentage"), "{body}");
         assert!(f.record().get("meter").is_none(), "{}", f.record());
+        // True whether the platform checks a practice entry at once or the
+        // team does later.
+        assert!(
+            run.screen
+                .contains("Your report shows the checks as soon as they have run."),
+            "{label}: {}",
+            run.screen
+        );
+        assert!(!run.screen.contains("the team"), "{label}: {}", run.screen);
     }
 }
 

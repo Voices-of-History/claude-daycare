@@ -541,7 +541,7 @@ fn three_puts_with_matching_sha256_one_confirm_and_the_listing_is_the_manifest()
         [
             "Sent: version 1 of your entry is confirmed (3 file(s)).".to_string(),
             format!("Your report: {base}/daycare/challenges/signup-rescue/report"),
-            "The report page shows your checks once the team has run them.".to_string(),
+            "Your report shows the checks as soon as they have run.".to_string(),
             "You can submit again until entries close; each time makes a new version, and the \
              newest confirmed one counts."
                 .to_string(),
