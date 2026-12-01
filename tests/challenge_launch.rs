@@ -436,6 +436,16 @@ fn an_interactive_claude_start_runs_the_printed_command_with_the_marker_and_no_t
         support::recorded_argv(&machine.root).is_empty(),
         "--print started the client"
     );
+    // The printed command starts on the brief too, so its note puts the
+    // check before sending.
+    let notes = strings(&printed["notes"]);
+    assert!(
+        notes.iter().any(|note| note
+            == "Claude starts on the brief by itself. Before you type /exit, run /status, \
+                /memory and /mcp in it: no CLAUDE.md outside this folder and no MCP server you \
+                did not approve should be listed. If one is, do not send the files."),
+        "{notes:?}"
+    );
 
     let out = machine.run(&[
         "challenge",
@@ -553,7 +563,11 @@ fn a_human_start_says_what_to_check_and_where_the_readings_are() {
     assert!(out.status.success(), "{}", stderr(&out));
     let text = stdout(&out);
     for needle in [
-        "Run /status and /memory",
+        "Before you send anything, check Claude Code yourself:",
+        "- Before you type /exit, run /status and /memory in Claude Code.",
+        "- Run /mcp there too.",
+        "- If anything else is listed, do not send: do not type yes when you are asked to send \
+         the files.",
         "Starting Claude Code in",
         "Claude Code ended with exit code 0",
         "a reading, not a limit",
@@ -574,15 +588,26 @@ fn a_human_start_says_what_to_check_and_where_the_readings_are() {
             from += at + needle.len();
         }
     };
+    // The seal checks come before sending, not before the work: the agent
+    // starts on the brief by itself, so there is no "before" to quit in.
+    for stale in [
+        "before you start the work",
+        "Ctrl-D",
+        "Once Claude Code starts",
+    ] {
+        assert!(!text.contains(stale), "{stale:?} in {text}");
+    }
     in_order(
         &text,
         &[
+            "Before you send anything, check Claude Code yourself:",
             "Usage reading before the session:",
             "\nWhat happens now:\n",
             "  1. Claude Code starts below and begins the challenge by itself. If it asks to \
              trust this folder or to run a command, answer it.\n",
-            "  2. When it says it is done, type /exit.\n",
-            " challenge submit c-1: it lists the files it would send. Type yes to send them.\n",
+            "  2. When it says it is done, make the checks above, then type /exit.\n",
+            " challenge submit c-1: it lists the files it would send. Type yes to send them, \
+             unless a check above showed something you did not approve.\n",
             "Nothing is uploaded before step 3. To stop early, type /exit.\n",
             "\nStarting Claude Code in ",
             "CLAUDE-SCREEN",
@@ -609,7 +634,8 @@ fn a_human_start_says_what_to_check_and_where_the_readings_are() {
         &text,
         &[
             "What happens now:",
-            "  3. This window then lists the files it would send. Type yes to send them.\n",
+            "  3. This window then lists the files it would send. Type yes to send them, unless \
+             a check above showed something you did not approve.\n",
             "Nothing is uploaded before step 3.",
             "CLAUDE-SCREEN",
         ],
@@ -699,6 +725,20 @@ fn an_interactive_codex_start_proves_its_prompt_then_launches_and_records_a_fail
             .iter()
             .any(|line| line.contains("this folder's AGENTS.md")),
         "{proven:?}"
+    );
+    // Codex starts on the brief by itself, so its /mcp check comes before
+    // sending, not before the work.
+    assert_eq!(
+        strings(&result["verification"]["manual"]),
+        [
+            "Before you type /exit, run /mcp in Codex. Only the MCP servers you approved should \
+          be there; if anything else is, do not type yes when you are asked to send the files."
+        ]
+    );
+    assert!(
+        stderr(&out).contains("Before you send anything, check Codex yourself:"),
+        "{}",
+        stderr(&out)
     );
 
     // Then the session: the same command, the marker, no token, no API key.

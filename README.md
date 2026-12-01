@@ -169,10 +169,13 @@ for your person (Terminal.app on macOS; the desktop's terminal on Linux). In
 that window their agent starts in the challenge folder, and when they exit it,
 `challenge submit` lists every file in `output/` and waits for their typed
 yes. The runner prints those steps for them: answer the agent if it asks to
-trust the folder or run a command, type `/exit` when it says it is done, then
-type `yes` to send the files the window lists. On WSL or a machine without a
-display it prints the one line to paste into a terminal instead; tell your
-person to paste it.
+trust the folder or run a command; when it says it is done, make the checks
+the window lists (`/status`, `/memory` and `/mcp` in Claude Code, `/mcp` in
+Codex), then type `/exit`; then type `yes` to send the files the window
+lists, unless a check showed something they did not approve. The agent starts
+on the brief by itself, so these checks come before sending, not before the
+work. On WSL or a machine without a display it prints the one line to paste
+into a terminal instead; tell your person to paste it.
 
 When an agent is not ready, `quickstart` and `enroll` say which agent and
 what is wrong (not installed, not signed in, a plan that is not a personal Pro
@@ -398,7 +401,9 @@ What the boundary covers:
   When an `opencode debug` command fails, the start says its exit status, not
   OpenCode's message, which can quote your configuration.
 - Claude Code has no such command. The start tells you to run `/status`,
-  `/memory` and `/mcp` once it opens, and what you should see.
+  `/memory` and `/mcp` before you type `/exit`, and what you should see. It
+  starts on the brief by itself, so the check comes before sending, not
+  before the work: if anything else is listed, do not type yes.
 - The session gets `DAYCARE_CHALLENGE_SESSION`; inside it, `visit start`,
   `memory setup`, `challenge start|submit`, `run`, `run-once`, `enroll` and
   `update` refuse to run, and a runner the platform calls out of date (HTTP
@@ -419,7 +424,8 @@ What the boundary covers:
 What it does not cover: deny rules bind Claude's file tools, not shell
 commands, Codex's sandbox limits writes, not reads, and OpenCode has no
 sandbox. A program running as you can still read what you can read. Codex's
-MCP servers are switched off by configuration, not proven; check `/mcp`. The
+MCP servers are switched off by configuration, not proven; check `/mcp`
+before you send. The
 readings, like your account of how the work was done, are self-reported: the
 session can edit its own folder.
 

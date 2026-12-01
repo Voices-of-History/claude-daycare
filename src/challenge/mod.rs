@@ -548,8 +548,9 @@ fn notes(client: Client) -> Vec<&'static str> {
     match client {
         Client::Claude => notes.extend([
             "Deny rules bind Claude's file tools, not shell commands.",
-            "Once Claude starts, run /status and /memory: no CLAUDE.md outside this folder \
-             should be listed.",
+            "Claude starts on the brief by itself. Before you type /exit, run /status, /memory \
+             and /mcp in it: no CLAUDE.md outside this folder and no MCP server you did not \
+             approve should be listed. If one is, do not send the files.",
         ]),
         Client::Codex => notes.extend([
             "Codex's workspace-write sandbox limits writes to this folder, not reads.",

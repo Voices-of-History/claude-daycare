@@ -366,9 +366,9 @@ enum ChallengeAction {
     /// it stops the start. Codex's prompt is rendered and checked before it
     /// starts (`codex debug prompt-input`), and so is OpenCode's resolved
     /// configuration (`opencode debug config` and `debug agent build`);
-    /// Claude Code has no such check, so you run /status and /memory
-    /// yourself, as the start tells you. The session gets
-    /// DAYCARE_CHALLENGE_SESSION, never a Daycare token, and never
+    /// Claude Code has no such check, so you run /status, /memory and /mcp
+    /// yourself before you send anything, as the start tells you. The
+    /// session gets DAYCARE_CHALLENGE_SESSION, never a Daycare token, and never
     /// ANTHROPIC_API_KEY unless it is the key for the OpenCode provider you
     /// chose. A usage reading is written to meter/start.json and
     /// meter/end.json; it is a reading, not a limit (OpenCode has none, so
@@ -5155,10 +5155,12 @@ struct WindowSteps {
 }
 
 fn challenge_window_steps(agent: AgentKind) -> WindowSteps {
-    const EXIT: &str = "When it says it is done, type /exit.";
-    const SEND: &str = "The window then lists the files it would send. Type yes to send them.";
+    const SEND: &str = "The window then lists the files it would send. Type yes to send them, \
+                        unless a check the window lists showed something you did not approve.";
     match agent {
-        // Only these two get the opening message (`OPENING_MESSAGE`).
+        // Only these two get the opening message (`OPENING_MESSAGE`). They
+        // start working at once, so the window's checks (`/status`,
+        // `/memory`, `/mcp`) come before /exit and the typed yes.
         AgentKind::Claude | AgentKind::Codex => {
             let product = product_name(agent);
             WindowSteps {
@@ -5166,7 +5168,7 @@ fn challenge_window_steps(agent: AgentKind) -> WindowSteps {
                 lead: format!("{product} starts on the brief by itself."),
                 numbered: vec![
                     "If it asks to trust the folder or to run a command, answer it.",
-                    EXIT,
+                    "When it says it is done, make the checks the window lists, then type /exit.",
                     SEND,
                 ],
             }
@@ -5180,7 +5182,7 @@ fn challenge_window_steps(agent: AgentKind) -> WindowSteps {
                     "Switch to it, and tell {product}: Read BRIEF.md and do the challenge."
                 ),
                 lead: format!("Then tell {product}: Read BRIEF.md and do the challenge."),
-                numbered: vec![EXIT, SEND],
+                numbered: vec!["When it says it is done, type /exit.", SEND],
             }
         }
     }
@@ -6795,7 +6797,17 @@ mod tests {
                 steps.lead,
                 format!("{product} starts on the brief by itself.")
             );
-            assert_eq!(steps.numbered.len(), 3);
+            // They start working at once: the checks come before /exit and
+            // the yes, not before the work.
+            assert_eq!(
+                steps.numbered,
+                [
+                    "If it asks to trust the folder or to run a command, answer it.",
+                    "When it says it is done, make the checks the window lists, then type /exit.",
+                    "The window then lists the files it would send. Type yes to send them, \
+                     unless a check the window lists showed something you did not approve.",
+                ]
+            );
         }
         let steps = challenge_window_steps(AgentKind::Opencode);
         assert_eq!(
@@ -6806,7 +6818,8 @@ mod tests {
             steps.numbered,
             [
                 "When it says it is done, type /exit.",
-                "The window then lists the files it would send. Type yes to send them.",
+                "The window then lists the files it would send. Type yes to send them, unless a \
+                 check the window lists showed something you did not approve.",
             ]
         );
         for kind in [AgentKind::Opencode, AgentKind::Antigravity] {

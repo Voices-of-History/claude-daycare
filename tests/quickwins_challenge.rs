@@ -376,9 +376,11 @@ fn the_banner_precedes_the_agent_and_step_three_follows_the_window_variable() {
             "1.",
             "begins the challenge by itself",
             "2.",
+            "make the checks above",
             "/exit",
             "3.",
-            "challenge submit c-1: it lists the files it would send. Type yes to send them.",
+            "challenge submit c-1: it lists the files it would send. Type yes to send them, \
+             unless a check above showed something you did not approve.",
             "Nothing is uploaded before step 3",
             "CLAUDE-SCREEN",
         ],

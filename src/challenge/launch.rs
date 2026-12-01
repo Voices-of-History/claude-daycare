@@ -147,7 +147,10 @@ fn print_verification(out: Out, product: &str, verification: &Verification) {
         say(out, format!("Checked: {line}."));
     }
     if !verification.manual.is_empty() {
-        say(out, format!("Once {product} starts, check it yourself:"));
+        say(
+            out,
+            format!("Before you send anything, check {product} yourself:"),
+        );
         for line in &verification.manual {
             say(out, format!("- {line}"));
         }
@@ -295,29 +298,37 @@ pub fn run_session(run: SessionRun<'_>, out: Out) -> Result<()> {
 
 /// The three steps, said just before the agent starts. Claude Code and Codex
 /// start on the brief by themselves (`exclusion::OPENING_MESSAGE`); OpenCode
-/// is told to. In a challenge window `challenge submit` follows in the same
-/// window; run anywhere else, the owner runs it, so step 3 says how.
+/// is told to. Because they start by themselves, their checks (printed above
+/// these steps) come before `/exit`, and a check that fails means no yes. In
+/// a challenge window `challenge submit` follows in the same window; run
+/// anywhere else, the owner runs it, so step 3 says how.
 pub fn what_happens_now(
     client: Client,
     product: &str,
     challenge_id: &str,
     in_window: bool,
 ) -> Vec<String> {
-    let first = match client {
-        Client::Claude | Client::Codex => format!(
-            "  1. {product} starts below and begins the challenge by itself. If it asks to trust \
-             this folder or to run a command, answer it."
+    let (first, second) = match client {
+        Client::Claude | Client::Codex => (
+            format!(
+                "  1. {product} starts below and begins the challenge by itself. If it asks to \
+                 trust this folder or to run a command, answer it."
+            ),
+            "  2. When it says it is done, make the checks above, then type /exit.",
         ),
-        Client::Opencode => {
-            "  1. OpenCode starts below. Tell it: Read BRIEF.md and do the challenge.".to_string()
-        }
+        Client::Opencode => (
+            "  1. OpenCode starts below. Tell it: Read BRIEF.md and do the challenge.".to_string(),
+            "  2. When it says it is done, type /exit.",
+        ),
     };
     let last = if in_window {
-        "  3. This window then lists the files it would send. Type yes to send them.".to_string()
+        "  3. This window then lists the files it would send. Type yes to send them, unless a \
+         check above showed something you did not approve."
+            .to_string()
     } else {
         format!(
             "  3. Then run {} challenge submit {challenge_id}: it lists the files it would send. \
-             Type yes to send them.",
+             Type yes to send them, unless a check above showed something you did not approve.",
             crate::hints::runner()
         )
     };
@@ -325,7 +336,7 @@ pub fn what_happens_now(
         String::new(),
         "What happens now:".to_string(),
         first,
-        "  2. When it says it is done, type /exit.".to_string(),
+        second.to_string(),
         last,
         "Nothing is uploaded before step 3. To stop early, type /exit.".to_string(),
         String::new(),
@@ -370,29 +381,66 @@ mod tests {
                 "What happens now:",
                 "  1. Claude Code starts below and begins the challenge by itself. If it asks to \
                  trust this folder or to run a command, answer it.",
-                "  2. When it says it is done, type /exit.",
-                "  3. This window then lists the files it would send. Type yes to send them.",
+                "  2. When it says it is done, make the checks above, then type /exit.",
+                "  3. This window then lists the files it would send. Type yes to send them, \
+                 unless a check above showed something you did not approve.",
                 "Nothing is uploaded before step 3. To stop early, type /exit.",
                 "",
             ]
         );
         let codex = what_happens_now(Client::Codex, "Codex", "c-1", true);
         assert!(codex[2].starts_with("  1. Codex starts below and begins the challenge by itself."));
+        assert_eq!(codex[3], window[3]);
         let opencode = what_happens_now(Client::Opencode, "OpenCode", "c-1", true);
         assert_eq!(
             opencode[2],
             "  1. OpenCode starts below. Tell it: Read BRIEF.md and do the challenge."
         );
+        // OpenCode's own check is made before the owner starts the work.
+        assert_eq!(opencode[3], "  2. When it says it is done, type /exit.");
         // Run by hand, nothing submits after it: step 3 names the command.
         let by_hand = what_happens_now(Client::Claude, "Claude Code", "c-1", false);
         assert_eq!(
             by_hand[4],
             format!(
                 "  3. Then run {} challenge submit c-1: it lists the files it would send. Type \
-                 yes to send them.",
+                 yes to send them, unless a check above showed something you did not approve.",
                 crate::hints::runner()
             )
         );
+    }
+
+    /// Claude Code and Codex start on the brief by themselves, so no check
+    /// may ask for something "before you start the work": each is made
+    /// before /exit, and a failed one means the files are not sent.
+    #[test]
+    fn the_seal_checks_come_before_sending_not_before_working() {
+        let claude = crate::challenge::verify::claude_manual_checks();
+        assert_eq!(
+            claude,
+            [
+                "Before you type /exit, run /status and /memory in Claude Code. The only \
+                 CLAUDE.md listed should be this folder's, written by Daycare, and no memory \
+                 file you did not approve should be listed.",
+                "Run /mcp there too. Only the MCP servers you approved should be there.",
+                "If anything else is listed, do not send: do not type yes when you are asked to \
+                 send the files.",
+            ]
+        );
+        let codex = crate::challenge::verify::codex_manual_checks();
+        assert_eq!(
+            codex,
+            [
+                "Before you type /exit, run /mcp in Codex. Only the MCP servers you approved \
+              should be there; if anything else is, do not type yes when you are asked to send \
+              the files."
+            ]
+        );
+        for line in claude.iter().chain(&codex) {
+            for stale in ["before you start", "Ctrl-D", "once Codex starts", "quit"] {
+                assert!(!line.contains(stale), "{stale:?} in {line}");
+            }
+        }
     }
 
     #[test]
