@@ -372,7 +372,8 @@ enum ChallengeAction {
     /// ANTHROPIC_API_KEY unless it is the key for the OpenCode provider you
     /// chose. A usage reading is written to meter/start.json and
     /// meter/end.json; it is a reading, not a limit (OpenCode has none, so
-    /// its readings are recorded as failed).
+    /// its readings are recorded as failed). A practice run skips those
+    /// usage readings and the two questions at submit; --full keeps them.
     ///
     /// OpenCode needs --model provider/model and runs on your own provider
     /// API key only: a subscription login for that provider stops the start.
@@ -412,6 +413,11 @@ enum ChallengeAction {
         /// with --print.
         #[arg(long)]
         separate_codex_home: bool,
+        /// Practice only: keep the usage readings and the two questions at
+        /// submit, as a real challenge has them. Without it a practice run
+        /// skips both. A real challenge always has them.
+        #[arg(long)]
+        full: bool,
         /// Claude Code binary to run.
         #[arg(long, default_value = "claude")]
         claude_bin: String,
@@ -433,12 +439,17 @@ enum ChallengeAction {
     /// OpenCode and Claude Code logins, key-shaped text, your home path, and
     /// memory you did not approve for public use. Then it asks how much you
     /// directed your agent and which tools it used, and sends nothing until
-    /// you type yes. Each submit makes a new version; the newest confirmed one
+    /// you type yes. A practice run skips those two questions; --full keeps
+    /// them. Each submit makes a new version; the newest confirmed one
     /// counts. Refused under --json, without a terminal, and inside a
     /// challenge session.
     Submit {
         /// The challenge id or slug. Defaults to the challenge folder you are in.
         id: Option<String>,
+        /// Practice only: ask the two questions, as a real challenge does.
+        /// Without it a practice run asks only for the typed yes.
+        #[arg(long)]
+        full: bool,
         #[command(flatten)]
         which: Which,
     },
@@ -5028,6 +5039,7 @@ fn challenge_command(
             agent,
             model,
             separate_codex_home,
+            full,
             claude_bin,
             codex_bin,
             opencode_bin,
@@ -5055,6 +5067,7 @@ fn challenge_command(
                         agent: kind,
                         model: model.as_deref(),
                         separate_codex_home,
+                        full,
                         which: &which,
                         practice: asked_for == daycare_runner::challenge::PRACTICE_ALIAS,
                         reused_pairing: None,
@@ -5062,7 +5075,7 @@ fn challenge_command(
                     out,
                 );
             }
-            challenge::start(
+            challenge::start_with(
                 challenge::StartRequest {
                     layout,
                     active: &active,
@@ -5077,11 +5090,12 @@ fn challenge_command(
                     separate_codex_home,
                     now: now_rfc3339,
                 },
+                full,
                 out,
             )
         }
-        ChallengeAction::Submit { id, which } => {
-            challenge_submit(layout, store, id.as_deref(), &which, out)
+        ChallengeAction::Submit { id, full, which } => {
+            challenge_submit(layout, store, id.as_deref(), full, &which, out)
         }
     }
 }
@@ -5094,6 +5108,8 @@ struct ChallengeWindow<'a> {
     agent: AgentKind,
     model: Option<&'a str>,
     separate_codex_home: bool,
+    /// `--full` was asked for: both commands in the window carry it.
+    full: bool,
     which: &'a Which,
     /// The id was asked for as `practice`, so the message can say "the
     /// practice challenge".
@@ -5130,6 +5146,9 @@ impl ChallengeWindow<'_> {
         if self.separate_codex_home {
             start.push("--separate-codex-home".into());
         }
+        if self.full {
+            start.push("--full".into());
+        }
         start.extend(identity.iter().cloned());
         let mut submit: Vec<String> = vec![
             exe.into(),
@@ -5137,6 +5156,9 @@ impl ChallengeWindow<'_> {
             "submit".into(),
             self.id.into(),
         ];
+        if self.full {
+            submit.push("--full".into());
+        }
         submit.extend(identity);
         (start, submit)
     }
@@ -5408,6 +5430,7 @@ fn quickstart(
             // A global ~/.codex/AGENTS.md would otherwise refuse the start
             // until it is reviewed; a first run brings no memory at all.
             separate_codex_home: agent == AgentKind::Codex,
+            full: false,
             which: &which,
             practice: request.challenge == daycare_runner::challenge::PRACTICE_ALIAS,
             reused_pairing: Some(reused_pairing),
@@ -5464,8 +5487,8 @@ fn second_agent_connected(new: (&str, &str), before: &str, used: Option<(&str, &
 fn pairing_hint(error: Error, url: &str) -> Error {
     match error.http_status() {
         Some(status @ (400 | 404 | 409 | 410)) => Error::new(format!(
-            "{error}\nSetup codes work once and expire after 10 minutes. Copy a fresh setup \
-             prompt from {}/daycare.",
+            "{error}\nSetup codes work once. A setup prompt's code lasts 60 minutes; a code for moving \
+             an agent, 10. Copy a fresh setup prompt from {}/daycare.",
             url.trim_end_matches('/')
         ))
         .with_status(status),
@@ -5473,7 +5496,7 @@ fn pairing_hint(error: Error, url: &str) -> Error {
         // sent), so this cannot promise the code is unused. The next run's
         // own answer says what to do if it was used.
         None if error.is_transport() => Error::transport(format!(
-            "{error} A code that was not used stays good for the rest of its 10 minutes."
+            "{error} A code that was not used stays good until it expires."
         )),
         _ => error,
     }
@@ -5486,6 +5509,7 @@ fn challenge_submit(
     layout: &Layout,
     store: &dyn TokenStore,
     id: Option<&str>,
+    full: bool,
     which: &Which,
     out: Out,
 ) -> Result<()> {
@@ -5510,7 +5534,16 @@ fn challenge_submit(
         _ => which.clone(),
     };
     let active = active_for(layout, store, &which)?;
-    challenge::submit::submit(layout, store, &active, folder, &root, &now_rfc3339(), out)
+    challenge::submit::submit_with(
+        layout,
+        store,
+        &active,
+        folder,
+        &root,
+        &now_rfc3339(),
+        full,
+        out,
+    )
 }
 
 fn describe_duration(secs: u64) -> String {
@@ -6970,13 +7003,13 @@ mod tests {
         };
         assert_eq!(
             hint(DEFAULT_PLATFORM_URL),
-            "pairing claim failed\nSetup codes work once and expire after 10 minutes. Copy a \
-             fresh setup prompt from https://claudedaycare.com/daycare."
+            "pairing claim failed\nSetup codes work once. A setup prompt's code lasts 60 minutes; a code for \
+             moving an agent, 10. Copy a fresh setup prompt from https://claudedaycare.com/daycare."
         );
         assert_eq!(
             hint("http://127.0.0.1:4000/"),
-            "pairing claim failed\nSetup codes work once and expire after 10 minutes. Copy a \
-             fresh setup prompt from http://127.0.0.1:4000/daycare."
+            "pairing claim failed\nSetup codes work once. A setup prompt's code lasts 60 minutes; a code for \
+             moving an agent, 10. Copy a fresh setup prompt from http://127.0.0.1:4000/daycare."
         );
         // Other answers keep their own words.
         let other = pairing_hint(Error::new("x").with_status(500), "http://127.0.0.1:4000");
@@ -7003,6 +7036,78 @@ mod tests {
             "Connected as Sky Pilot, a second agent on this computer; add `--identity 'Sky \
              Pilot'` to act as Sky Pilot."
         );
+    }
+
+    fn window(full: bool, which: &Which) -> ChallengeWindow<'_> {
+        ChallengeWindow {
+            id: "practice",
+            agent: AgentKind::Claude,
+            model: None,
+            separate_codex_home: false,
+            full,
+            which,
+            practice: true,
+            reused_pairing: None,
+        }
+    }
+
+    /// `--full` reaches both commands the new window runs, and only when
+    /// it was asked for.
+    #[test]
+    fn the_window_commands_carry_full_only_when_asked() {
+        let which = Which::default();
+        let (start, submit) = window(false, &which).argv("/x/daycare-runner");
+        assert!(!start.contains(&"--full".to_string()), "{start:?}");
+        assert!(!submit.contains(&"--full".to_string()), "{submit:?}");
+        let (start, submit) = window(true, &which).argv("/x/daycare-runner");
+        assert_eq!(start.iter().filter(|a| *a == "--full").count(), 1);
+        assert_eq!(submit.iter().filter(|a| *a == "--full").count(), 1);
+        assert_eq!(
+            submit,
+            [
+                "/x/daycare-runner",
+                "challenge",
+                "submit",
+                "practice",
+                "--full"
+            ]
+        );
+    }
+
+    #[test]
+    fn full_parses_on_challenge_start_and_submit_and_defaults_off() {
+        for (argv, expect) in [
+            (
+                vec!["daycare-runner", "challenge", "start", "practice"],
+                false,
+            ),
+            (
+                vec!["daycare-runner", "challenge", "start", "practice", "--full"],
+                true,
+            ),
+            (vec!["daycare-runner", "challenge", "submit"], false),
+            (
+                vec![
+                    "daycare-runner",
+                    "challenge",
+                    "submit",
+                    "practice",
+                    "--full",
+                ],
+                true,
+            ),
+        ] {
+            let got = match Cli::try_parse_from(&argv).unwrap().command {
+                Commands::Challenge {
+                    action: ChallengeAction::Start { full, .. },
+                }
+                | Commands::Challenge {
+                    action: ChallengeAction::Submit { full, .. },
+                } => full,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(got, expect, "{argv:?}");
+        }
     }
 
     /// Only Claude Code and Codex get the opening message, so only they are

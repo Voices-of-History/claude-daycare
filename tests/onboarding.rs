@@ -981,8 +981,8 @@ fn a_refused_code_on_a_new_computer_says_to_get_a_fresh_prompt() {
     // (`--url`), not always production.
     assert!(
         all.contains(&format!(
-            "Setup codes work once and expire after 10 minutes. Copy a fresh setup prompt from \
-             {}/daycare.",
+            "Setup codes work once. A setup prompt's code lasts 60 minutes; a code for moving an \
+             agent, 10. Copy a fresh setup prompt from {}/daycare.",
             m.platform.base_url.trim_end_matches('/')
         )),
         "{all}"
@@ -1030,7 +1030,7 @@ fn a_server_fault_or_no_connection_during_the_claim_is_said_in_words() {
     for expected in [
         "pairing claim failed: could not reach Claude Daycare (",
         "Check your internet connection and run the same command again.",
-        "A code that was not used stays good for the rest of its 10 minutes.",
+        "A code that was not used stays good until it expires.",
     ] {
         assert!(all.contains(expected), "{expected}: {all}");
     }
