@@ -651,6 +651,83 @@ fn quickstart_has_no_full_and_its_window_never_carries_it() {
     assert!(!script.contains("--full"), "{script}");
 }
 
+/// The numbered steps printed before the window opens (here: where it could
+/// not open, so the paste line and the same steps).
+fn window_steps(out: &Output) -> Vec<String> {
+    stdout(out)
+        .lines()
+        .filter(|line| {
+            let line = line.trim_start();
+            line.starts_with("1. ") || line.starts_with("2. ") || line.starts_with("3. ")
+        })
+        .map(|line| line.trim_start().to_string())
+        .collect()
+}
+
+const PRACTICE_STEP_2: &str = "2. When it says it is done, type /exit.";
+const FULL_STEP_2: &str =
+    "2. When it says it is done, make the checks the window lists, then type /exit.";
+
+/// The steps printed outside the window agree with the practice window: no
+/// check before /exit for a practice run, the checks under --full and for
+/// any other challenge.
+#[test]
+fn the_steps_outside_the_window_agree_with_the_practice_window() {
+    let (m, _p, shape) = ready(BY_FLAG, "pl-4-window-steps");
+    let start = |id: &str, extra: &[&str]| {
+        let mut args = vec!["challenge", "start", id, "--agent", "claude", "--new-window"];
+        args.extend_from_slice(extra);
+        let out = m.run(&[], &args);
+        assert!(out.status.success(), "{}", text(&out));
+        window_steps(&out)
+    };
+    let practice = start("practice", &[]);
+    assert_eq!(practice.len(), 3, "{practice:?}");
+    assert_eq!(practice[1], PRACTICE_STEP_2);
+    assert!(!practice.iter().any(|s| s.contains("make the checks")));
+    assert_eq!(start("practice", &["--full"])[1], FULL_STEP_2);
+    *shape.lock().unwrap() = REAL;
+    assert_eq!(start("c-1", &[])[1], FULL_STEP_2);
+    // Nothing was started here: the window would have.
+    assert_eq!(m.readings(), (0, 0));
+}
+
+/// Quickstart's first screen, always practice, says what its window says.
+#[test]
+fn quickstart_steps_agree_with_the_practice_window() {
+    let m = Machine::new("pl-4-quickstart-steps");
+    let p = start_platform(Arc::new(Mutex::new(BY_CLOSE)));
+    let bin = m.root.join("qs-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    support::testdir::write_executable(
+        &bin.join("claude"),
+        &format!("#!/bin/sh\nexec '{}' \"$@\"\n", m.claude.display()),
+    );
+    let out = Command::new(BIN)
+        .env_clear()
+        .env("HOME", &m.home)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("DAYCARE_HOME", m.root.join("qs-state"))
+        .env("DAYCARE_TOKEN_FILE", m.root.join("qs-tokens.json"))
+        .env("DAYCARE_NO_NEW_WINDOW", "1")
+        .args([
+            "quickstart",
+            "--url",
+            p.base_url.as_str(),
+            "--code",
+            "PAIR-1234",
+            "--agent",
+            "claude",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let steps = window_steps(&out);
+    assert_eq!(steps.len(), 3, "{}", stdout(&out));
+    assert_eq!(steps[1], PRACTICE_STEP_2);
+    assert!(!stdout(&out).contains("make the checks"), "{}", stdout(&out));
+}
+
 // ---- 5. a real challenge is unchanged -------------------------------------
 
 #[test]

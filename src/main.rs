@@ -5202,7 +5202,9 @@ fn open_challenge_window(window: &ChallengeWindow<'_>, out: Out) -> Result<()> {
         result["reused_pairing"] = json!(reused);
     }
     out.emit(result, || {
-        let steps = challenge_window_steps(window.agent);
+        // The window's own steps: a practice run without --full asks for no
+        // check before /exit. Only the `practice` alias is known here.
+        let steps = challenge_window_steps(window.agent, window.practice && !window.full);
         match opened {
             Some(launcher) => {
                 let which = if window.practice {
@@ -5229,7 +5231,9 @@ fn open_challenge_window(window: &ChallengeWindow<'_>, out: Out) -> Result<()> {
 }
 
 /// What the owner does once the challenge window is open. Claude Code and
-/// Codex start on the brief by themselves; OpenCode is told to.
+/// Codex start on the brief by themselves; OpenCode is told to. `practice` is
+/// a practice run without `--full`: its window makes its one check optional,
+/// so step 2 asks for none, as the window's own step 2 does.
 struct WindowSteps {
     /// The line after "Opened a new … window".
     switch: String,
@@ -5238,7 +5242,7 @@ struct WindowSteps {
     numbered: Vec<&'static str>,
 }
 
-fn challenge_window_steps(agent: AgentKind) -> WindowSteps {
+fn challenge_window_steps(agent: AgentKind, practice: bool) -> WindowSteps {
     const SEND: &str = "The window then lists the files it would send. Type yes to send them, \
                         unless a check the window lists showed something you did not approve.";
     match agent {
@@ -5252,7 +5256,12 @@ fn challenge_window_steps(agent: AgentKind) -> WindowSteps {
                 lead: format!("{product} starts on the brief by itself."),
                 numbered: vec![
                     "If it asks to trust the folder or to run a command, answer it.",
-                    "When it says it is done, make the checks the window lists, then type /exit.",
+                    if practice {
+                        "When it says it is done, type /exit."
+                    } else {
+                        "When it says it is done, make the checks the window lists, then type \
+                         /exit."
+                    },
                     SEND,
                 ],
             }
@@ -7127,7 +7136,7 @@ mod tests {
     #[test]
     fn only_claude_code_and_codex_start_on_the_brief_by_themselves() {
         for kind in [AgentKind::Claude, AgentKind::Codex] {
-            let steps = challenge_window_steps(kind);
+            let steps = challenge_window_steps(kind, false);
             let product = product_name(kind);
             assert_eq!(
                 steps.switch,
@@ -7149,7 +7158,7 @@ mod tests {
                 ]
             );
         }
-        let steps = challenge_window_steps(AgentKind::Opencode);
+        let steps = challenge_window_steps(AgentKind::Opencode, false);
         assert_eq!(
             steps.switch,
             "Switch to it, and tell OpenCode: Read BRIEF.md and do the challenge."
@@ -7163,9 +7172,34 @@ mod tests {
             ]
         );
         for kind in [AgentKind::Opencode, AgentKind::Antigravity] {
-            let steps = challenge_window_steps(kind);
+            let steps = challenge_window_steps(kind, false);
             assert!(!steps.switch.contains("by itself") && !steps.lead.contains("by itself"));
         }
+    }
+
+    /// A practice run's window makes its check optional, so the steps
+    /// printed before it opens ask for none either; under --full, or for any
+    /// other challenge, they keep the checks. The rest is word for word.
+    #[test]
+    fn the_window_steps_agree_with_the_practice_window() {
+        for kind in [AgentKind::Claude, AgentKind::Codex] {
+            let practice = challenge_window_steps(kind, true);
+            let full = challenge_window_steps(kind, false);
+            assert_eq!(practice.numbered[1], "When it says it is done, type /exit.");
+            assert_eq!(
+                full.numbered[1],
+                "When it says it is done, make the checks the window lists, then type /exit."
+            );
+            assert_eq!(practice.numbered[0], full.numbered[0]);
+            assert_eq!(practice.numbered[2], full.numbered[2]);
+            assert_eq!(practice.switch, full.switch);
+            assert_eq!(practice.lead, full.lead);
+        }
+        // OpenCode's steps never asked for a check before /exit.
+        assert_eq!(
+            challenge_window_steps(AgentKind::Opencode, true).numbered,
+            challenge_window_steps(AgentKind::Opencode, false).numbered
+        );
     }
 
     #[test]
