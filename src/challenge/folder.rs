@@ -643,8 +643,20 @@ pub fn brief_text(detail: &ChallengeDetail) -> String {
 /// instruction files are imported with `@`), `AGENTS.md` for Codex and
 /// OpenCode (they are listed, since AGENTS.md has no imports). OpenCode reads
 /// it through Daycare's generated config (`instructions`), because a challenge
-/// turns off its own project lookup.
-pub fn pointer_text(client: Client, detail: &ChallengeDetail, copies: &[ApprovedCopy]) -> String {
+/// turns off its own project lookup. `readings`: this run keeps usage
+/// readings in `meter/`, so the agent is told to leave that alone too; a
+/// lighter practice run has none to mention.
+pub fn pointer_text(
+    client: Client,
+    detail: &ChallengeDetail,
+    copies: &[ApprovedCopy],
+    readings: bool,
+) -> String {
+    let records = if readings {
+        "Leave `.daycare-record.json` and `meter/` alone: they are Daycare's records."
+    } else {
+        "Leave `.daycare-record.json` alone: it is Daycare's record."
+    };
     let mut text = format!(
         "# Daycare challenge: {}\n\n\
          Daycare wrote this file to set up this folder.\n\n\
@@ -652,8 +664,7 @@ pub fn pointer_text(client: Client, detail: &ChallengeDetail, copies: &[Approved
          - The input files are in `inputs/`. Do not change them.\n\
          - Put everything you want to submit in `output/`. Only `output/` is uploaded, and \
            only after your owner types yes.\n\
-         - Work in this folder. Leave `.daycare-record.json` and `meter/` alone: they are \
-           Daycare's records.\n\n\
+         - Work in this folder. {records}\n\n\
          ## Memory your owner approved\n\n\
          Private items help you do the work. Do not copy them, or anything that gives them \
          away, into `output/`. Public items may also appear in your entry. Your owner did \
@@ -715,6 +726,9 @@ pub struct FolderSpec<'a> {
     pub inputs: &'a [StagedInput],
     pub approved: &'a [(Item, Scope)],
     pub entry: Value,
+    /// This run keeps usage readings in `meter/`: every run but a lighter
+    /// practice one (`pointer_text`).
+    pub readings: bool,
 }
 
 /// Write the whole folder. Run only after every input has been staged.
@@ -736,7 +750,7 @@ pub fn write_folder(spec: &FolderSpec<'_>) -> Result<Vec<ApprovedCopy>> {
     write_in(
         spec.folder,
         pointer,
-        pointer_text(spec.client, spec.detail, &copies).as_bytes(),
+        pointer_text(spec.client, spec.detail, &copies, spec.readings).as_bytes(),
     )?;
     dir_in(spec.folder, "output")?;
     let mut entry = spec.entry.clone();
@@ -894,6 +908,7 @@ mod tests {
             inputs: &staged,
             approved: &[(item.clone(), Scope::Private)],
             entry: json!({"entry_id": "e1"}),
+            readings: true,
         })
         .unwrap();
         assert_eq!(mode(&folder), 0o700);
@@ -929,6 +944,7 @@ mod tests {
             inputs: &staged,
             approved: &[(item, Scope::Private)],
             entry: json!({}),
+            readings: true,
         })
         .unwrap_err();
         assert!(error.message().contains("changed after you approved it"));
@@ -953,6 +969,7 @@ mod tests {
             inputs: &staged,
             approved: &[],
             entry: json!({}),
+            readings: true,
         });
         assert!(result.is_err());
         assert!(!outside.join("a.csv").exists());
@@ -1009,13 +1026,31 @@ mod tests {
             scope: Scope::Public,
             copy: Some(PathBuf::from("approved/public/skills/notes")),
         }];
-        let text = pointer_text(Client::Codex, &detail(vec![]), &copies);
+        let text = pointer_text(Client::Codex, &detail(vec![]), &copies, true);
         assert!(
             text.contains("read `approved/public/skills/notes/SKILL.md`"),
             "{text}"
         );
         assert!(!text.contains('@'), "{text}");
         assert!(text.contains("### Private\n\nNone."), "{text}");
+        assert!(
+            text.contains(
+                "- Work in this folder. Leave `.daycare-record.json` and `meter/` alone: they \
+                 are Daycare's records.\n"
+            ),
+            "{text}"
+        );
+        // A lighter practice run keeps no readings, so there is no meter/ to
+        // mention; the rest is the same.
+        let practice = pointer_text(Client::Codex, &detail(vec![]), &copies, false);
+        assert!(!practice.contains("meter/"), "{practice}");
+        assert_eq!(
+            practice,
+            text.replace(
+                "Leave `.daycare-record.json` and `meter/` alone: they are Daycare's records.",
+                "Leave `.daycare-record.json` alone: it is Daycare's record."
+            )
+        );
     }
 
     #[test]

@@ -492,6 +492,7 @@ pub fn start_with(request: StartRequest<'_>, full: bool, out: Out) -> Result<()>
         inputs: &staged,
         approved: &reconciled.approved,
         entry,
+        readings: !shape.is_practice(),
     })?;
     if shape.is_practice() {
         // An earlier full run's readings would read as this run's at submit.

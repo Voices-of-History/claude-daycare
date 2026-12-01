@@ -297,6 +297,10 @@ fn practice_is_recognised_by_the_flag_or_by_a_year_9999_close() {
             "{label}: {}",
             stdout(&out)
         );
+        // The agent is not told about a meter/ this run never makes.
+        let pointer = std::fs::read_to_string(m.folder("c-1").join("CLAUDE.md")).unwrap();
+        assert!(!pointer.contains("meter/"), "{label}: {pointer}");
+        assert!(pointer.contains("Leave `.daycare-record.json` alone"), "{pointer}");
     }
 }
 
@@ -324,6 +328,11 @@ fn a_flag_of_false_on_a_year_9999_close_is_a_ranked_challenge_at_start() {
     );
     assert!(s.contains("make the checks above, then type /exit."), "{s}");
     assert!(!s.contains("Optional:"), "{s}");
+    let pointer = std::fs::read_to_string(m.folder("c-1").join("CLAUDE.md")).unwrap();
+    assert!(
+        pointer.contains("Leave `.daycare-record.json` and `meter/` alone"),
+        "{pointer}"
+    );
     // The folder's record does not call it practice either, so `challenge
     // submit practice` never finds it.
     let record: Value = serde_json::from_slice(
