@@ -20,7 +20,8 @@
 //! answer: it stops after 30 seconds and says so. To check by hand instead:
 //! run `daycare-runner challenge start <id> --new-window --agent claude` in a
 //! terminal, switch to the window it opens, and confirm the typed line ends
-//! with `challenge window <id> --agent claude` and no `quote>` prompt appears.
+//! with `'challenge' 'window' '<id>' '--agent' 'claude'` and no `quote>`
+//! prompt appears.
 #![cfg(target_os = "macos")]
 
 mod support;

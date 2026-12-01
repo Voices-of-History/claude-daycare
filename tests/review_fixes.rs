@@ -350,16 +350,69 @@ fn the_new_window_steps_for_claude_and_codex_never_say_before_the_work() {
 // Decision 2: after a failed submit the window shows only the submit line.
 // ============================================================================
 
-/// Run the window's command the way a terminal would, with a shell that
-/// exits at once instead of waiting for the owner.
+/// Run the window's command with nothing on stdin, the way an agent's shell
+/// tool would: no shell follows.
 fn run_script(rig: &Rig, script: &str, path: &str) -> String {
-    run_window_with_shell(rig, script, path, Path::new("/usr/bin/true"))
+    text(&run_window(
+        rig,
+        script,
+        path,
+        Path::new("/usr/bin/true"),
+        WindowStdin::Null,
+    ))
 }
 
-fn run_window_with_shell(rig: &Rig, script: &str, path: &str, shell: &Path) -> String {
-    let out = Command::new("sh")
-        .arg("-c")
-        .arg(script)
+/// What the window's command gets on stdin.
+#[derive(Clone, Copy, Debug)]
+enum WindowStdin {
+    /// `/dev/null`.
+    Null,
+    /// A pipe this test holds open and never writes to.
+    OpenPipe,
+    /// A terminal: a pty, through Python (`PTY`).
+    Terminal,
+}
+
+/// Runs its arguments on a new pty, copies what they print to stdout, and
+/// exits with their status. Not `pty.spawn`: on macOS it can wait forever
+/// after the child exits, so this checks the child itself.
+const PTY: &str = r#"import os, pty, select, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[1], sys.argv[1:])
+status = None
+while True:
+    data = b""
+    if select.select([fd], [], [], 0.1)[0]:
+        try:
+            data = os.read(fd, 65536)
+        except OSError:
+            pass
+        os.write(1, data)
+    if status is None:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        status = status if done else None
+    if status is not None and not data:
+        break
+sys.exit(os.waitstatus_to_exitcode(status))
+"#;
+
+/// Run the window's command as `sh -c` would, with `shell` as $SHELL. Fails
+/// the test if it is still running after 60 seconds (waiting on its stdin).
+fn run_window(rig: &Rig, script: &str, path: &str, shell: &Path, stdin: WindowStdin) -> Output {
+    let mut command = match stdin {
+        WindowStdin::Terminal => {
+            let mut command = Command::new("python3");
+            command.args(["-I", "-c", PTY, "sh", "-c", script]);
+            command
+        }
+        WindowStdin::Null | WindowStdin::OpenPipe => {
+            let mut command = Command::new("sh");
+            command.arg("-c").arg(script);
+            command
+        }
+    };
+    command
         .env_clear()
         .env("PATH", path)
         .env("HOME", &rig.home)
@@ -369,10 +422,38 @@ fn run_window_with_shell(rig: &Rig, script: &str, path: &str, shell: &Path) -> S
         .env("DAYCARE_CHALLENGE_ROOT", rig.challenge_root())
         .env("DAYCARE_SKIP_CLAUDE_PREFLIGHT", "1")
         .current_dir(&rig.root)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    text(&out)
+        .stdin(match stdin {
+            WindowStdin::OpenPipe => Stdio::piped(),
+            WindowStdin::Null | WindowStdin::Terminal => Stdio::null(),
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let held = child.stdin.take();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            child.kill().ok();
+            panic!("the window was still running after 60 seconds, on {stdin:?} stdin");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    drop(held);
+    let mut out = child.wait_with_output().unwrap();
+    // A pty ends its lines with \r\n.
+    out.stdout = String::from_utf8_lossy(&out.stdout)
+        .replace("\r\n", "\n")
+        .into_bytes();
+    out
+}
+
+fn fake_shell(rig: &Rig) -> PathBuf {
+    let shell = rig.root.join("fake-shell");
+    support::testdir::write_executable(
+        &shell,
+        "#!/bin/sh\necho \"SHELL-RAN marker=${DAYCARE_CHALLENGE_WINDOW:-unset}\"\n",
+    );
+    shell
 }
 
 fn window_script(rig: &Rig) -> String {
@@ -429,12 +510,12 @@ fn a_failed_submit_names_only_submit_and_a_failed_start_names_both() {
     in_order(after, &["challenge start", "challenge submit"]);
 }
 
-/// The window is given one short command, `challenge window`. Its start
-/// runs with the window's marker (so it says this window lists the files
-/// next), the agent never sees the marker, and once the submit has failed
-/// the window becomes the owner's shell, without the marker either.
+/// The window is given one short command, `challenge window`, every word
+/// quoted. Its start runs with the window's marker (so it says this window
+/// lists the files next), and the agent never sees the marker. With no
+/// terminal on stdin, a failed submit ends it with status 1 and no shell.
 #[test]
-fn the_window_marks_only_its_start_and_ends_on_the_owners_shell() {
+fn the_window_marks_only_its_start() {
     let rig = Rig::new("rv-window-marker");
     let platform = challenge_platform();
     rig.enroll(&platform);
@@ -442,15 +523,13 @@ fn the_window_marks_only_its_start_and_ends_on_the_owners_shell() {
     let command = window_script(&rig);
     assert!(command.starts_with("'/"), "{command}");
     assert!(
-        command.ends_with("' challenge window c-1 --agent claude"),
+        command.ends_with("' 'challenge' 'window' 'c-1' '--agent' 'claude'"),
         "{command}"
     );
-    let shell = rig.root.join("fake-shell");
-    support::testdir::write_executable(
-        &shell,
-        "#!/bin/sh\necho \"SHELL-RAN marker=${DAYCARE_CHALLENGE_WINDOW:-unset}\"\n",
-    );
-    let ran = run_window_with_shell(&rig, &command, &rig.path(), &shell);
+    let shell = fake_shell(&rig);
+    let out = run_window(&rig, &command, &rig.path(), &shell, WindowStdin::Null);
+    let ran = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{ran}");
     in_order(
         &ran,
         &[
@@ -458,9 +537,9 @@ fn the_window_marks_only_its_start_and_ends_on_the_owners_shell() {
             "CLAUDE-SCREEN",
             "That did not finish. Read the message above, then send the files with:\n",
             " challenge submit c-1\n",
-            "SHELL-RAN marker=unset\n",
         ],
     );
+    assert!(!ran.contains("SHELL-RAN"), "{ran}");
     let env = support::recorded_env(&rig.root);
     assert!(env.contains_key("HOME"), "the agent did not run: {env:?}");
     assert!(!env.contains_key("DAYCARE_CHALLENGE_WINDOW"), "{env:?}");
@@ -479,6 +558,63 @@ fn the_window_marks_only_its_start_and_ends_on_the_owners_shell() {
         text(&out).contains("does not run inside a challenge session"),
         "{}",
         text(&out)
+    );
+}
+
+/// The pasted line run from an agent's shell tool: stdin is `/dev/null` or a
+/// pipe left open. The window says what to run next and exits 1 instead of
+/// starting a shell that would wait on that pipe, or end at once and read
+/// as success.
+#[test]
+fn without_a_terminal_the_window_exits_1_and_starts_no_shell() {
+    let rig = Rig::new("rv-window-no-tty");
+    let platform = challenge_platform();
+    rig.enroll(&platform);
+    let command = window_script(&rig);
+    let shell = fake_shell(&rig);
+    for stdin in [WindowStdin::Null, WindowStdin::OpenPipe] {
+        // No claude on this PATH, so the start fails.
+        let out = run_window(&rig, &command, "/usr/bin:/bin", &shell, stdin);
+        let ran = text(&out);
+        assert_eq!(out.status.code(), Some(1), "{stdin:?}: {ran}");
+        in_order(
+            &ran,
+            &[
+                "That did not finish. Read the message above, then run this again:\n",
+                " challenge start c-1 --agent claude\n",
+                "If your agent already finished, send its files with:\n",
+                " challenge submit c-1\n",
+            ],
+        );
+        assert!(!ran.contains("SHELL-RAN"), "{stdin:?}: {ran}");
+    }
+}
+
+/// In a terminal the window ends on the owner's shell, in the same process,
+/// without the window's marker.
+#[test]
+fn on_a_terminal_the_window_ends_on_the_owners_shell() {
+    let rig = Rig::new("rv-window-tty");
+    let platform = challenge_platform();
+    rig.enroll(&platform);
+    let command = window_script(&rig);
+    let shell = fake_shell(&rig);
+    let out = run_window(
+        &rig,
+        &command,
+        "/usr/bin:/bin",
+        &shell,
+        WindowStdin::Terminal,
+    );
+    let ran = text(&out);
+    assert!(out.status.success(), "{ran}");
+    in_order(
+        &ran,
+        &[
+            "That did not finish. Read the message above, then run this again:\n",
+            " challenge submit c-1\n",
+            "SHELL-RAN marker=unset\n",
+        ],
     );
 }
 

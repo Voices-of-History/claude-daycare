@@ -157,23 +157,13 @@ pub fn linux_candidates(argv: &[String]) -> Vec<(Launcher, Vec<String>)> {
 }
 
 /// A command as it is typed into the new window, or pasted when none opens:
-/// the program always quoted (its path can hold anything), and every other
-/// word quoted unless it is plainly one word to any shell.
+/// every word quoted. A bare word is not safe even when it is plain text:
+/// zsh with `correct_all` (Oh My Zsh's `ENABLE_CORRECTION`) offers to turn
+/// `claude` into `.claude` in a home folder that holds one, and a yes makes
+/// the runner refuse `--agent .claude`. zsh never corrects a quoted word.
 pub fn command_line(argv: &[String]) -> String {
     argv.iter()
-        .enumerate()
-        .map(|(at, word)| {
-            let plain = at > 0
-                && !word.is_empty()
-                && word
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "/._-+@,:".contains(c));
-            if plain {
-                word.clone()
-            } else {
-                shell_quote(word)
-            }
-        })
+        .map(|word| shell_quote(word))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -193,18 +183,20 @@ pub const WINDOW_ENV: &str = "DAYCARE_CHALLENGE_WINDOW";
 /// `run` runs one command in this terminal and says whether it exited 0;
 /// its second argument is whether that command gets [`WINDOW_ENV`] (the
 /// start does, the submit does not). What the window says goes to `say`.
-/// The caller then hands the window to a shell ([`exec_shell`]) so the
-/// person can read what happened.
+/// Returns whether both steps finished; the caller then does what
+/// [`after_steps`] says.
 pub fn challenge_steps(
     start: &[String],
     submit: &[String],
     say: &mut dyn Write,
     run: &mut dyn FnMut(&[String], bool) -> bool,
-) -> std::io::Result<()> {
+) -> std::io::Result<bool> {
+    let mut finished = false;
     if run(start, true) {
         let sent = run(submit, false);
         writeln!(say)?;
         if sent {
+            finished = true;
             writeln!(say, "You can close this window.")?;
         } else {
             writeln!(
@@ -223,7 +215,37 @@ pub fn challenge_steps(
         writeln!(say, "If your agent already finished, send its files with:")?;
         writeln!(say, "  {}", display_join(submit))?;
     }
-    say.flush()
+    say.flush()?;
+    Ok(finished)
+}
+
+/// What a challenge window does once its steps are over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterSteps {
+    /// Become the person's shell ([`exec_shell`]), so the window stays open
+    /// on a prompt and they can read what happened.
+    Shell,
+    /// Exit with this status, and start no shell.
+    Exit(i32),
+}
+
+/// A shell only when a person is at this terminal. Without a terminal on
+/// stdin (an agent's shell tool running the pasted line, a pipe), a shell
+/// would wait on that input for good, or end at once and read as success,
+/// so the exit status says how it went instead: 0 when both steps
+/// finished, 1 when either did not.
+pub fn after_steps(finished: bool, stdin_is_terminal: bool) -> AfterSteps {
+    match (stdin_is_terminal, finished) {
+        (true, _) => AfterSteps::Shell,
+        (false, true) => AfterSteps::Exit(0),
+        (false, false) => AfterSteps::Exit(1),
+    }
+}
+
+/// Whether stdin is a terminal.
+pub fn stdin_is_terminal() -> bool {
+    // SAFETY: isatty has no preconditions.
+    unsafe { libc::isatty(0) == 1 }
 }
 
 /// Run one window step in this terminal and wait for it: `argv[0]` with the
@@ -330,7 +352,7 @@ mod tests {
         let line = command_line(&words);
         assert_eq!(
             line,
-            r#"'/a b/daycare-runner' challenge window 'it'"'"'s' --agent claude --identity 'say "hi"'"#
+            r#"'/a b/daycare-runner' 'challenge' 'window' 'it'"'"'s' '--agent' 'claude' '--identity' 'say "hi"'"#
         );
         let args = applescript_args(&line);
         assert_eq!(args[0], "-e");
@@ -344,29 +366,44 @@ mod tests {
         assert!(!args[3].contains("sh -c"), "{}", args[3]);
     }
 
-    /// The program is always quoted; other words only where some shell would
-    /// split or expand them (zsh's `=word` and `~`, `%`, spaces, globs).
+    /// Every word is quoted, plain ones too: zsh's `correct_all` would offer
+    /// to turn a bare `claude` into `.claude` in a home folder that has one.
     #[test]
-    fn the_command_line_quotes_only_what_a_shell_would_change() {
-        let line = command_line(&argv(&[
+    fn the_command_line_quotes_every_word() {
+        let words = argv(&[
             "/home/me/.local/bin/daycare-runner",
             "challenge",
             "window",
             "0b6c1f7e-3d2a-4c4e-9f1a-2b3c4d5e6f70",
+            "--agent",
+            "claude",
             "--model",
             "openrouter/anthropic/claude-4.5:beta",
             "=x",
-            "~x",
-            "%1",
-            "a*",
             "",
-        ]));
+        ]);
+        let line = command_line(&words);
         assert_eq!(
             line,
-            "'/home/me/.local/bin/daycare-runner' challenge window \
-             0b6c1f7e-3d2a-4c4e-9f1a-2b3c4d5e6f70 --model openrouter/anthropic/claude-4.5:beta \
-             '=x' '~x' '%1' 'a*' ''"
+            "'/home/me/.local/bin/daycare-runner' 'challenge' 'window' \
+             '0b6c1f7e-3d2a-4c4e-9f1a-2b3c4d5e6f70' '--agent' 'claude' '--model' \
+             'openrouter/anthropic/claude-4.5:beta' '=x' ''"
         );
+        for word in &words {
+            assert!(
+                line.contains(&shell_quote(word)),
+                "{word:?} is not quoted: {line}"
+            );
+        }
+        assert!(!line.contains(" claude"), "{line}");
+    }
+
+    #[test]
+    fn a_shell_follows_only_a_person_at_a_terminal() {
+        assert_eq!(after_steps(true, true), AfterSteps::Shell);
+        assert_eq!(after_steps(false, true), AfterSteps::Shell);
+        assert_eq!(after_steps(true, false), AfterSteps::Exit(0));
+        assert_eq!(after_steps(false, false), AfterSteps::Exit(1));
     }
 
     /// Each shell a window may type into reads the line back as the same
@@ -440,7 +477,7 @@ mod tests {
         let steps = |start_ok: bool, submit_ok: bool| {
             let mut ran = Vec::new();
             let mut said = Vec::new();
-            challenge_steps(&start, &submit, &mut said, &mut |argv, marker| {
+            let finished = challenge_steps(&start, &submit, &mut said, &mut |argv, marker| {
                 ran.push((argv[2].clone(), marker));
                 if argv[2] == "start" {
                     start_ok
@@ -449,6 +486,7 @@ mod tests {
                 }
             })
             .unwrap();
+            assert_eq!(finished, start_ok && submit_ok);
             (ran, String::from_utf8(said).unwrap())
         };
         let start_shown = r#"'/a b/daycare-runner' challenge start 'it'"'"'s' --full"#;

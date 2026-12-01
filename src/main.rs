@@ -442,7 +442,10 @@ enum ChallengeAction {
     /// finishes cleanly does it run `challenge submit <id>` (with --full when
     /// given), which lists every file and waits for your typed yes. If either
     /// step does not finish, it says what to run next. Then it hands this
-    /// terminal to your shell ($SHELL), so the window stays open.
+    /// terminal to your shell ($SHELL), so the window stays open. Without a
+    /// terminal on stdin it starts no shell: it exits 0 when both steps
+    /// finished and 1 when either did not.
+    #[command(hide = true)]
     Window {
         /// The challenge id, as `challenge start` takes it.
         id: String,
@@ -5292,9 +5295,11 @@ fn this_program() -> String {
 }
 
 /// `challenge window`: run the window's steps here, then become the owner's
-/// shell. Returns only on an error.
+/// shell, or, with no terminal on stdin, exit 0 or 1 (`after_steps`).
+/// Returns only on an error.
 fn challenge_window(run: &WindowRun<'_>, as_json: bool) -> Result<()> {
-    use daycare_runner::new_window;
+    use daycare_runner::new_window::{self, AfterSteps};
+    use std::io::Write;
     if as_json {
         return Err(Error::new(
             "`challenge window` runs in a terminal window and has no --json",
@@ -5302,12 +5307,19 @@ fn challenge_window(run: &WindowRun<'_>, as_json: bool) -> Result<()> {
     }
     let (start, submit) = run.argv(&this_program());
     let mut stdout = std::io::stdout();
-    if let Err(error) =
+    let finished =
         new_window::challenge_steps(&start, &submit, &mut stdout, &mut new_window::run_step)
-    {
-        eprintln!("{error}");
+            .unwrap_or_else(|error| {
+                eprintln!("{error}");
+                false
+            });
+    match new_window::after_steps(finished, new_window::stdin_is_terminal()) {
+        AfterSteps::Shell => Err(new_window::exec_shell()),
+        AfterSteps::Exit(code) => {
+            let _ = stdout.flush();
+            std::process::exit(code)
+        }
     }
-    Err(new_window::exec_shell())
 }
 
 /// `challenge start --new-window`: hand the start to a real terminal.
@@ -7272,16 +7284,22 @@ mod tests {
             let joined = args.join(" ");
             assert!(joined.len() <= GUARD, "{launcher}: {} bytes", joined.len());
         }
-        // `--agent codex --full` and everything else reached the line.
+        // `--agent codex --full` and everything else reached the line, and
+        // every word of it is quoted.
         for word in [
-            "--agent codex",
-            "--model openrouter/anthropic/claude-sonnet-4.5",
-            "--separate-codex-home",
-            "--full",
-            "--identity-id 5f0c2a8e-7b1d-4e3f-9a6c-0d1e2f3a4b5c",
+            "'--agent' 'codex'",
+            "'--model' 'openrouter/anthropic/claude-sonnet-4.5'",
+            "'--separate-codex-home'",
+            "'--full'",
+            "'--identity-id' '5f0c2a8e-7b1d-4e3f-9a6c-0d1e2f3a4b5c'",
         ] {
             assert!(line.contains(word), "{word} missing: {line}");
         }
+        let quoted: Vec<String> = argv
+            .iter()
+            .map(|word| daycare_runner::paths::shell_quote(word))
+            .collect();
+        assert_eq!(line, quoted.join(" "));
     }
 
     /// The window is given exactly the options its start runs with, and the

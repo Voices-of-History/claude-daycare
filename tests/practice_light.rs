@@ -591,8 +591,8 @@ fn window_command(m: &Machine, extra: &[&str]) -> String {
 }
 
 /// Run a window's command the way the window would, on a PATH with no
-/// `claude` (so its start fails and it names both commands), and with a
-/// shell that exits at once instead of waiting for the owner.
+/// `claude` (so its start fails and it names both commands). With no
+/// terminal on stdin it starts no shell and exits 1.
 fn run_window(m: &Machine, command: &str) -> String {
     let out = Command::new("sh")
         .arg("-c")
@@ -608,7 +608,7 @@ fn run_window(m: &Machine, command: &str) -> String {
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
     text(&out)
 }
 
@@ -618,12 +618,12 @@ fn new_window_passes_full_through_only_when_asked() {
     let plain = window_command(&m, &[]);
     assert!(!plain.contains("--full"), "{plain}");
     assert!(
-        plain.ends_with(" challenge window c-1 --agent claude"),
+        plain.ends_with("' 'challenge' 'window' 'c-1' '--agent' 'claude'"),
         "{plain}"
     );
     let full = window_command(&m, &["--full"]);
     assert!(
-        full.ends_with(" challenge window c-1 --agent claude --full"),
+        full.ends_with("' 'challenge' 'window' 'c-1' '--agent' 'claude' '--full'"),
         "{full}"
     );
     // Every runner command the window runs or suggests carries it: the
@@ -706,7 +706,7 @@ fn quickstart_has_no_full_and_its_window_never_carries_it() {
     assert!(out.status.success(), "{}", text(&out));
     let v: Value = serde_json::from_str(stdout(&out).trim()).unwrap();
     let command = v["command"].as_str().unwrap();
-    assert!(command.contains(" challenge window "), "{command}");
+    assert!(command.contains(" 'challenge' 'window' "), "{command}");
     assert!(!command.contains("--full"), "{command}");
 }
 
