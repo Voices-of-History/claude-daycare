@@ -4,8 +4,10 @@
 //! practice challenge closes in the year 9999), never the folder's record. A
 //! practice run takes no usage reading, leaves no `meter/`, and says less
 //! before the agent starts. Every other challenge prints exactly what it did
-//! before: the `FULL_` snapshots and `PRINT_PRACTICE` were taken from release
-//! 917b35ce9 on this same machine, and pass against it unchanged.
+//! before: the `FULL_` snapshots were taken from release 917b35ce9 on this
+//! same machine, and pass against it unchanged. So was `PRINT_PRACTICE_FULL`:
+//! what that release printed for practice under `--print`, which
+//! `--print --full` now prints.
 //!
 //! The shipped binary runs against a mock platform, a fake HOME, and
 //! recording fakes of `claude` and `codex`. No network, no keychain, no model,
@@ -450,9 +452,9 @@ fn a_dated_codex_challenge_prints_exactly_what_it_did_before() {
     assert_snapshot(&machine.normalize(&stdout(&out)), FULL_CODEX_BY_HAND);
 }
 
-/// `challenge start p-1 --print`: unchanged for practice, since the owner
-/// runs that command and no reading is taken around it.
-const PRINT_PRACTICE: &str = r#"Set up Sheet Rescue practice in {ROOT}/p-1.
+/// `challenge start p-1 --print --full`: exactly what `--print` printed for
+/// practice before the lighter run, as for any other challenge.
+const PRINT_PRACTICE_FULL: &str = r#"Set up Sheet Rescue practice in {ROOT}/p-1.
 0 approved item(s) brought in; 0 left out.
 Claude Code settings for this session: {SCRATCH}/daycare-state/challenges/p-1/claude-settings.json
 
@@ -467,14 +469,35 @@ Run this yourself, in your own terminal:
 - Claude starts on the brief by itself. Before you type /exit, run /status, /memory and /mcp in it: no CLAUDE.md outside this folder and no MCP server you did not approve should be listed. If one is, do not send the files.
 "#;
 
+/// `challenge start p-1 --print`: the command is the same; the notes ask for
+/// no account of the work and make the check optional, as a practice
+/// submit and window do. Every caveat stays.
+const PRINT_PRACTICE: &str = r#"Set up Sheet Rescue practice in {ROOT}/p-1.
+0 approved item(s) brought in; 0 left out.
+Claude Code settings for this session: {SCRATCH}/daycare-state/challenges/p-1/claude-settings.json
+
+Run this yourself, in your own terminal:
+
+  cd '{ROOT}/p-1' && env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SSE_PORT -u DAYCARE_CHALLENGE_ROOT -u DAYCARE_DEVICE_TOKEN -u DAYCARE_HOME -u DAYCARE_SKIP_CLAUDE_PREFLIGHT -u DAYCARE_TOKEN_FILE CLAUDE_CODE_DISABLE_AUTO_MEMORY='1' DAYCARE_CHALLENGE_SESSION='entry-p' '{SCRATCH}/fake-claude.sh' '--settings' '{SCRATCH}/daycare-state/challenges/p-1/claude-settings.json' '--mcp-config' '{SCRATCH}/daycare-state/challenges/p-1/claude-mcp.json' '--strict-mcp-config' 'Read BRIEF.md in this folder and do the challenge it describes. Put everything you want to submit in output/. When you are finished, tell me in one short paragraph what you made, then tell me to type /exit so Daycare can show me the files and ask before anything is sent.'
+
+- Daycare does not start this session for you. Run the command above when you are ready.
+- Only output/ is ever uploaded, and only after you type yes.
+- A program running as you can still read what you can read.
+- Deny rules bind Claude's file tools, not shell commands.
+- Claude starts on the brief by itself. Optional: before you type /exit, run /status, /memory and /mcp in it to see what this session loaded. If it lists anything you did not approve, do not type yes.
+"#;
+
 #[test]
-fn print_for_practice_prints_exactly_what_it_did_before() {
+fn print_for_practice_asks_no_account_and_makes_the_check_optional() {
     let machine = Machine::new("practice-print");
     let platform = platform();
     machine.enroll(&platform);
     let out = machine.start(&[], "p-1", "claude", &["--print"]);
     assert!(out.status.success(), "{}", text(&out));
     assert_snapshot(&machine.normalize(&stdout(&out)), PRINT_PRACTICE);
+    let full = machine.start(&[], "p-1", "claude", &["--print", "--full"]);
+    assert!(full.status.success(), "{}", text(&full));
+    assert_snapshot(&machine.normalize(&stdout(&full)), PRINT_PRACTICE_FULL);
 }
 
 // ---- a practice challenge: the lighter run --------------------------------

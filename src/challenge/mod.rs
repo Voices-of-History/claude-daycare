@@ -549,7 +549,7 @@ pub fn start_with(request: StartRequest<'_>, full: bool, out: Out) -> Result<()>
         );
     }
 
-    let notes = notes(client);
+    let notes = notes(client, shape);
     let launch = &plan.launch;
     let command = launch.shell_command();
     out.emit(
@@ -599,19 +599,32 @@ pub fn start_with(request: StartRequest<'_>, full: bool, out: Out) -> Result<()>
     Ok(())
 }
 
-fn notes(client: Client) -> Vec<&'static str> {
+/// `--print`'s notes. A practice run asks for no account of the work and
+/// makes Claude Code's check optional, as its window does; every caveat stays.
+fn notes(client: Client, shape: RunShape) -> Vec<&'static str> {
+    let practice = shape.is_practice();
     let mut notes = vec![
         "Daycare does not start this session for you. Run the command above when you are ready.",
         "Only output/ is ever uploaded, and only after you type yes.",
-        "A program running as you can still read what you can read. Your account of how the \
-         work was done is self-reported.",
+        if practice {
+            "A program running as you can still read what you can read."
+        } else {
+            "A program running as you can still read what you can read. Your account of how the \
+             work was done is self-reported."
+        },
     ];
     match client {
         Client::Claude => notes.extend([
             "Deny rules bind Claude's file tools, not shell commands.",
-            "Claude starts on the brief by itself. Before you type /exit, run /status, /memory \
-             and /mcp in it: no CLAUDE.md outside this folder and no MCP server you did not \
-             approve should be listed. If one is, do not send the files.",
+            if practice {
+                "Claude starts on the brief by itself. Optional: before you type /exit, run \
+                 /status, /memory and /mcp in it to see what this session loaded. If it lists \
+                 anything you did not approve, do not type yes."
+            } else {
+                "Claude starts on the brief by itself. Before you type /exit, run /status, \
+                 /memory and /mcp in it: no CLAUDE.md outside this folder and no MCP server you \
+                 did not approve should be listed. If one is, do not send the files."
+            },
         ]),
         Client::Codex => notes.extend([
             "Codex's workspace-write sandbox limits writes to this folder, not reads.",
