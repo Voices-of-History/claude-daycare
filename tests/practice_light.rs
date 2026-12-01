@@ -51,6 +51,12 @@ const REAL_FLAG_FALSE: Shape = Shape {
     closes_at: FUTURE,
     flag: Some(false),
 };
+/// A ranked challenge that never closes: the platform's flag says it is not
+/// practice, whatever its year-9999 close suggests.
+const RANKED_NINE: Shape = Shape {
+    closes_at: NINE,
+    flag: Some(false),
+};
 
 fn detail(id: &str, shape: Shape) -> String {
     let mut v = json!({
@@ -301,6 +307,48 @@ fn a_flag_of_false_on_a_dated_close_is_a_real_challenge() {
     assert!(out.status.success(), "{}", text(&out));
     assert_eq!(m.readings(), (2, 0));
     assert!(m.folder("c-1").join("meter/start.json").is_file());
+}
+
+#[test]
+fn a_flag_of_false_on_a_year_9999_close_is_a_ranked_challenge_at_start() {
+    let (m, _p, _) = ready(RANKED_NINE, "pl-1-ranked-nine");
+    let out = m.start(&[], "claude", &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    let s = stdout(&out);
+    assert_eq!(m.readings(), (2, 0), "{s}");
+    assert!(m.folder("c-1").join("meter/start.json").is_file());
+    assert!(m.folder("c-1").join("meter/end.json").is_file());
+    assert!(
+        s.contains("Before you send anything, check Claude Code yourself:"),
+        "{s}"
+    );
+    assert!(s.contains("make the checks above, then type /exit."), "{s}");
+    assert!(!s.contains("Optional:"), "{s}");
+    // The folder's record does not call it practice either, so `challenge
+    // submit practice` never finds it.
+    let record: Value = serde_json::from_slice(
+        &std::fs::read(m.folder("c-1").join(".daycare-record.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(record["practice"], false, "{record}");
+    let json = m.start(&[], "claude", &["--json"]);
+    let v: Value = serde_json::from_str(stdout(&json).trim()).unwrap();
+    assert!(v["meter"]["start"].is_object(), "{v}");
+    assert!(v.get("practice").is_none(), "{v}");
+}
+
+#[test]
+fn practice_never_resolves_to_a_ranked_challenge_that_never_closes() {
+    let (m, _p, _) = ready(RANKED_NINE, "pl-1-ranked-alias");
+    let out = m.run(&[], &["challenge", "start", "practice", "--agent", "claude"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("there is no practice challenge open right now"),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(m.readings(), (0, 0));
+    assert!(!m.folder("c-1").exists());
 }
 
 #[test]
@@ -854,6 +902,28 @@ fn a_record_claiming_practice_on_a_real_challenge_still_gets_both_questions() {
         40.0
     );
     assert!(run.screen.contains("self-reported"), "{}", run.screen);
+}
+
+#[test]
+fn a_flag_of_false_on_a_year_9999_close_gets_both_questions_and_the_meter_at_submit() {
+    let f = Folder::new("pl-sub-ranked-nine", false);
+    let p = submit_platform(RANKED_NINE);
+    let run = submit_run(
+        &f,
+        &p,
+        false,
+        vec![Some("light"), Some("Claude Code"), Some("yes")],
+    );
+    run.result
+        .as_ref()
+        .unwrap_or_else(|e| panic!("{e}\n{}", run.screen));
+    assert_eq!(run.asked.len(), 3, "{:?}", run.asked);
+    assert!(!run.screen.contains(PRACTICE_LINE), "{}", run.screen);
+    let body = posted_body(&p);
+    assert_eq!(body["declaration"]["direction"], "light");
+    assert_eq!(body["declaration"]["tools"], json!(["Claude Code"]));
+    assert_eq!(body["declaration"]["meter"]["end"]["used_percentage"], 41.5);
+    assert!(f.record().get("meter").is_some(), "{}", f.record());
 }
 
 #[test]

@@ -118,17 +118,21 @@ fn no_practice_error(runner: &str, platform_url: &str) -> Error {
     ))
 }
 
-/// The first practice (always-open) challenge in a list response, by id.
+/// The first practice challenge in a list response, by id: one the platform
+/// flags `practice: true`, else one with no flag that closes in the year 9999
+/// (`folder::is_practice`). One flagged `practice: false` never is.
 fn pick_practice(value: &Value) -> Option<String> {
     let list = value.get("challenges").unwrap_or(value).as_array()?;
+    let practice = |challenge: &&Value| {
+        folder::is_practice(
+            challenge.get("closes_at").and_then(Value::as_str),
+            folder::practice_flag(challenge),
+        )
+    };
     list.iter()
+        .find(|challenge| folder::practice_flag(challenge) == Some(true))
+        .or_else(|| list.iter().find(practice))
         .map(list_summary)
-        .find(|summary| summary["practice"].as_bool() == Some(true))
-        .or_else(|| {
-            list.iter()
-                .map(list_summary)
-                .find(|summary| summary["always_open"].as_bool() == Some(true))
-        })
         .and_then(|summary| summary["id"].as_str().map(str::to_string))
         .or_else(|| {
             // Exact id match, for a platform that uses "practice" as an id.
@@ -208,8 +212,8 @@ pub struct StartRequest<'a> {
 ///
 /// Whether a challenge is practice is the platform's answer for it: the
 /// challenge record `challenge start` and `challenge submit` each fetch, read
-/// with `folder::always_open` (the platform marks a practice challenge by its
-/// close in the year 9999, or `practice: true`). Never the folder's record,
+/// with `folder::is_practice` (its `practice` flag when it has one, true or
+/// false; without one, a close in the year 9999). Never the folder's record,
 /// which the session can write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunShape {
@@ -432,7 +436,7 @@ pub fn start_with(request: StartRequest<'_>, full: bool, out: Out) -> Result<()>
             )));
         }
     }
-    let shape = RunShape::new(detail.always_open(), full);
+    let shape = RunShape::new(detail.is_practice(), full);
     let challenge_folder = challenge_root.join(sanitize_segment(&detail.id));
     // Generated client files live under Daycare's own folder, outside the
     // challenge folder, where the session's deny rules cover them.
@@ -471,7 +475,7 @@ pub fn start_with(request: StartRequest<'_>, full: bool, out: Out) -> Result<()>
         "challenge_id": detail.id,
         "challenge_slug": detail.slug,
         // So `challenge submit practice` can find this folder offline.
-        "practice": detail.always_open(),
+        "practice": detail.is_practice(),
         "title": detail.title,
         "entry_id": entry_id,
         "actor_id": active.identity.identity_id,
@@ -639,7 +643,7 @@ mod tests {
         assert!(RunShape::Practice.is_practice());
         assert!(!RunShape::Full.is_practice());
         // What the platform sends for a practice challenge: its close alone.
-        let platform = |record: Value| ChallengeDetail::parse(&record).unwrap().always_open();
+        let platform = |record: Value| ChallengeDetail::parse(&record).unwrap().is_practice();
         assert!(platform(
             json!({"id": "p-1", "closes_at": "9999-12-30T00:00:00.000Z"})
         ));
@@ -648,6 +652,11 @@ mod tests {
             json!({"id": "c-1", "closes_at": "2099-11-20T00:00:00Z"})
         ));
         assert!(!platform(json!({"id": "c-1"})));
+        // A ranked challenge that never closes, once the platform sends the
+        // flag: not practice.
+        assert!(!platform(
+            json!({"id": "c-1", "closes_at": "9999-12-30T00:00:00.000Z", "practice": false})
+        ));
     }
 
     #[test]
@@ -661,6 +670,17 @@ mod tests {
         assert_eq!(pick_practice(&dated).as_deref(), Some("p-7"));
         let none = json!([{"id": "c-1", "closes_at": "2026-12-01T00:00:00Z"}]);
         assert_eq!(pick_practice(&none), None);
+        // A ranked challenge that never closes is not `practice` once the
+        // platform flags it false; an unflagged 9999 close after it still is.
+        let ranked = json!([
+            {"id": "c-9", "closes_at": "9999-12-30T00:00:00Z", "practice": false},
+        ]);
+        assert_eq!(pick_practice(&ranked), None);
+        let both = json!([
+            {"id": "c-9", "closes_at": "9999-12-30T00:00:00Z", "practice": false},
+            {"id": "p-7", "closes_at": "9999-12-30T00:00:00Z"},
+        ]);
+        assert_eq!(pick_practice(&both).as_deref(), Some("p-7"));
     }
 
     #[test]

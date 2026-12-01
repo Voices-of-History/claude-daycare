@@ -460,8 +460,9 @@ pub struct ChallengeDetail {
     pub state: Option<String>,
     pub brief_md: String,
     pub closes_at: Option<String>,
-    /// A practice challenge: always open, never on a ballot.
-    pub practice: bool,
+    /// The platform's `practice` flag, when its record carries one. A
+    /// practice challenge is always open and never on a ballot.
+    pub practice: Option<bool>,
     /// Vote, goal, third component points.
     pub weights: Option<(i64, i64, i64)>,
     pub third_label: Option<String>,
@@ -472,7 +473,26 @@ pub struct ChallengeDetail {
 /// whose close time the platform stores in the year 9999, which it does for
 /// practice challenges. Either signal may be absent.
 pub fn always_open(closes_at: Option<&str>, practice: bool) -> bool {
-    practice || closes_at.is_some_and(|at| at.trim_start().starts_with("9999-"))
+    practice || closes_in_year_9999(closes_at)
+}
+
+fn closes_in_year_9999(closes_at: Option<&str>) -> bool {
+    closes_at.is_some_and(|at| at.trim_start().starts_with("9999-"))
+}
+
+/// Whether a challenge is practice, which decides how much a run asks of its
+/// owner (`RunShape`). The platform's `practice` flag decides whenever its
+/// record carries one, true or false; only a record without it (an older
+/// platform) falls back to the close the platform gives every practice
+/// challenge, in the year 9999. So a ranked challenge that closes in 9999 and
+/// says `practice: false` is not practice.
+pub fn is_practice(closes_at: Option<&str>, practice: Option<bool>) -> bool {
+    practice.unwrap_or_else(|| closes_in_year_9999(closes_at))
+}
+
+/// The `practice` flag in a platform record: only a JSON true or false.
+pub fn practice_flag(record: &Value) -> Option<bool> {
+    record.get("practice").and_then(Value::as_bool)
 }
 
 fn text(value: &Value, key: &str) -> Option<String> {
@@ -552,7 +572,7 @@ impl ChallengeDetail {
                 .or_else(|| text(record, "brief"))
                 .unwrap_or_default(),
             closes_at: text(record, "closes_at"),
-            practice: record.get("practice").and_then(Value::as_bool) == Some(true),
+            practice: practice_flag(record),
             third_label: text(record, "third_label"),
             weights,
             inputs,
@@ -561,7 +581,12 @@ impl ChallengeDetail {
     }
 
     pub fn always_open(&self) -> bool {
-        always_open(self.closes_at.as_deref(), self.practice)
+        always_open(self.closes_at.as_deref(), self.practice == Some(true))
+    }
+
+    /// Practice, for how much a run asks: `is_practice`.
+    pub fn is_practice(&self) -> bool {
+        is_practice(self.closes_at.as_deref(), self.practice)
     }
 
     /// The challenge without download links, for printing.
@@ -572,7 +597,7 @@ impl ChallengeDetail {
             "title": self.title,
             "state": self.state,
             "closes_at": self.closes_at,
-            "practice": self.practice,
+            "practice": self.practice == Some(true),
             "always_open": self.always_open(),
             "weights": self.weights.map(|(vote, goal, third)| json!({
                 "vote": vote, "goal": goal, "third": third,
@@ -780,7 +805,7 @@ mod tests {
             state: Some("open".into()),
             brief_md: "Fix the form.".into(),
             closes_at: Some("2026-11-20T00:00:00Z".into()),
-            practice: false,
+            practice: None,
             weights: Some((40, 40, 20)),
             third_label: Some("Accessibility".into()),
             inputs,
@@ -1042,5 +1067,44 @@ mod tests {
         let neither = record(json!({"practice": "yes"}));
         assert!(!neither.always_open());
         assert!(!brief_text(&neither).contains("close"));
+    }
+
+    /// The platform's flag decides whether a run is practice whenever the
+    /// record carries it; the year-9999 close counts only without it.
+    #[test]
+    fn the_practice_flag_decides_and_the_close_counts_only_without_it() {
+        const NINE: &str = "9999-12-30T00:00:00+00:00";
+        const DATED: &str = "2099-11-20T00:00:00Z";
+        for (closes_at, flag, practice) in [
+            // An older platform: no flag, so the close decides.
+            (Some(NINE), None, true),
+            (Some(DATED), None, false),
+            (None, None, false),
+            // The flag, whatever the close says.
+            (Some(NINE), Some(false), false),
+            (Some(DATED), Some(true), true),
+            (None, Some(true), true),
+            (None, Some(false), false),
+        ] {
+            assert_eq!(
+                is_practice(closes_at, flag),
+                practice,
+                "{closes_at:?} {flag:?}"
+            );
+        }
+        let parse = |record: Value| ChallengeDetail::parse(&record).unwrap();
+        // A ranked challenge that never closes: always open, not practice.
+        let ranked = parse(json!({"id": "c1", "closes_at": NINE, "practice": false}));
+        assert!(!ranked.is_practice());
+        assert!(ranked.always_open());
+        assert_eq!(ranked.public_json()["practice"], false);
+        // Today's platform: no flag, a 9999 close.
+        let practice = parse(json!({"id": "p1", "closes_at": NINE}));
+        assert!(practice.is_practice());
+        assert_eq!(practice.public_json()["practice"], false);
+        // Anything but a JSON bool is no flag at all.
+        assert_eq!(practice_flag(&json!({"practice": "false"})), None);
+        assert_eq!(practice_flag(&json!({"practice": null})), None);
+        assert!(parse(json!({"id": "p1", "closes_at": NINE, "practice": "false"})).is_practice());
     }
 }

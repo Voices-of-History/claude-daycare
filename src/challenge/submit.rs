@@ -28,7 +28,7 @@
 
 use crate::approval::scan::Roots;
 use crate::approval::{reconcile, Approval, Prompt};
-use crate::challenge::folder::{always_open, validate_challenge_id, RECORD_FILE};
+use crate::challenge::folder::{is_practice, practice_flag, validate_challenge_id, RECORD_FILE};
 use crate::challenge::scan::{self as secret_scan, CredentialFiles, FindingKind, SecretSet};
 use crate::challenge::upload::{self, Delivered, Delivery};
 use crate::challenge::RunShape;
@@ -848,12 +848,13 @@ pub struct Submitted {
     pub report_url: String,
 }
 
-/// Whether the platform's challenge record says practice: its close in the
-/// year 9999, or `practice: true`, read as `challenge start` reads them.
+/// Whether the platform's challenge record says practice, read as
+/// `challenge start` reads it (`folder::is_practice`): its `practice` flag
+/// when it has one, true or false; without one, a close in the year 9999.
 fn platform_says_practice(record: &Value) -> bool {
-    always_open(
+    is_practice(
         record.get("closes_at").and_then(Value::as_str),
-        record.get("practice").and_then(Value::as_bool) == Some(true),
+        practice_flag(record),
     )
 }
 
@@ -1384,6 +1385,16 @@ mod tests {
                 false,
             ),
             (json!({}), false),
+            // The flag decides whenever it is there: a ranked challenge that
+            // never closes is not practice.
+            (
+                json!({"closes_at": "9999-12-30T00:00:00.000Z", "practice": false}),
+                false,
+            ),
+            (
+                json!({"closes_at": "2099-11-20T00:00:00Z", "practice": true}),
+                true,
+            ),
         ] {
             assert_eq!(platform_says_practice(&record), practice, "{record}");
         }
