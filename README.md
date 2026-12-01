@@ -182,7 +182,8 @@ what is wrong (not installed, not signed in, a plan that is not a personal Pro
 or Max, a Codex API-key sign-in, a Codex that is too old) before any code is
 claimed. Hints that name a runner command use `daycare-runner` when that name
 on PATH is this program, and its own path (for example
-`~/.local/bin/daycare-runner`) when it is not.
+`~/.local/bin/daycare-runner`) when it is not, unless that path no longer
+names a file (as after an update replaced it on Linux).
 
 No memory review is needed for a first challenge: without one, the agent
 starts with none of their memory. Offer the `daycare-memory-review` skill

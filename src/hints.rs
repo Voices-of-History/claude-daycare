@@ -17,7 +17,7 @@ pub const NAME: &str = "daycare-runner";
 /// How to type this runner in a hint: `daycare-runner` when that name on PATH
 /// resolves to the running program; otherwise the running program's path,
 /// with the home folder written as `~`; `daycare-runner` if the path cannot
-/// be read.
+/// be read or no longer names a program.
 pub fn runner() -> String {
     let exe = std::env::current_exe().ok();
     let path = std::env::var_os("PATH");
@@ -25,9 +25,22 @@ pub fn runner() -> String {
     runner_for(exe.as_deref(), path.as_deref(), home.as_deref())
 }
 
+/// The running program's path, when it is one a person or a script can run:
+/// absolute, and still there. On Linux, a binary replaced while it runs (an
+/// update) reads back as `… (deleted)`, which is not a path to anything.
+pub fn running_program() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .filter(|exe| runnable_path(exe))
+}
+
+fn runnable_path(exe: &Path) -> bool {
+    exe.is_absolute() && !exe.to_string_lossy().ends_with(" (deleted)") && exe.is_file()
+}
+
 /// [`runner`] with its inputs passed in, so each case can be tested.
 pub fn runner_for(exe: Option<&Path>, path: Option<&OsStr>, home: Option<&Path>) -> String {
-    let Some(exe) = exe.filter(|exe| exe.is_absolute()) else {
+    let Some(exe) = exe.filter(|exe| runnable_path(exe)) else {
         return NAME.to_string();
     };
     if name_on_path_is(exe, path) {
@@ -150,15 +163,48 @@ mod tests {
 
     #[test]
     fn a_path_with_a_space_is_quoted_after_the_tilde() {
-        let home = Path::new("/home/owner");
-        let exe = Path::new("/home/owner/My Tools/daycare-runner");
+        let root = crate::testdir::unique_dir("hints-space");
+        let exe = root.join("My Tools").join(NAME);
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        crate::testdir::write_executable(&exe, "#!/bin/sh\nexit 0\n");
         assert_eq!(
-            runner_for(Some(exe), None, Some(home)),
+            runner_for(Some(&exe), None, Some(&root)),
             "~/'My Tools/daycare-runner'"
         );
+        let quote = root.join("it's").join(NAME);
+        std::fs::create_dir_all(quote.parent().unwrap()).unwrap();
+        crate::testdir::write_executable(&quote, "#!/bin/sh\nexit 0\n");
         assert_eq!(
-            runner_for(Some(Path::new("/opt/it's/daycare-runner")), None, None),
-            shell_quote("/opt/it's/daycare-runner")
+            runner_for(Some(&quote), None, None),
+            shell_quote(&quote.to_string_lossy())
         );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A path that names nothing (Linux's `… (deleted)` after an update
+    /// replaced the binary, or a file that is gone) is no use in a hint: the
+    /// bare name is.
+    #[test]
+    fn the_bare_name_when_the_running_program_is_gone() {
+        let (root, exe) = fixture();
+        let deleted = PathBuf::from(format!("{} (deleted)", exe.display()));
+        let gone = root.join("gone").join(NAME);
+        for path in [None, Some(joined(&[Path::new("/nowhere")]))] {
+            assert_eq!(
+                runner_for(Some(&deleted), path.as_deref(), Some(&root)),
+                NAME
+            );
+            assert_eq!(runner_for(Some(&gone), path.as_deref(), Some(&root)), NAME);
+        }
+        // A real file is still named by its path.
+        assert_eq!(
+            runner_for(Some(&exe), None, Some(&root)),
+            "~/.local/bin/daycare-runner"
+        );
+        // Even if a file with the " (deleted)" name exists, it is not this
+        // program.
+        crate::testdir::write_executable(&deleted, "#!/bin/sh\nexit 0\n");
+        assert_eq!(runner_for(Some(&deleted), None, Some(&root)), NAME);
+        std::fs::remove_dir_all(root).ok();
     }
 }

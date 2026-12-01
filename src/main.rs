@@ -5130,10 +5130,11 @@ impl ChallengeWindow<'_> {
 
 /// `challenge start --new-window`: hand the start to a real terminal.
 fn open_challenge_window(window: &ChallengeWindow<'_>, out: Out) -> Result<()> {
-    let exe = std::env::current_exe()
-        .ok()
+    // The program's own path, so the window finds it whatever its PATH; the
+    // bare name only when that path names nothing any more.
+    let exe = daycare_runner::hints::running_program()
         .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "daycare-runner".to_string());
+        .unwrap_or_else(|| daycare_runner::hints::NAME.to_string());
     let (start, submit) = window.argv(&exe);
     let script = daycare_runner::new_window::challenge_script(&start, &submit);
     // A window that cannot be opened (Terminal automation refused, no
