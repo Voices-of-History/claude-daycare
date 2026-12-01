@@ -1158,9 +1158,12 @@ fn preflight_agents(
             AgentKind::Antigravity => "agy",
             other => other.as_str(),
         };
-        let Some((true, version)) = local_probe(bin, &["--version"]) else {
-            not_ready.push((kind, NotReady::Missing));
-            continue;
+        let version = match probe_version(bin, LOCAL_PROBE_TIMEOUT) {
+            Ok(version) => version,
+            Err(reason) => {
+                not_ready.push((kind, reason));
+                continue;
+            }
         };
         // Antigravity cannot work off macOS. Say so, when it is installed,
         // instead of calling it not signed in; it is no use as an installed
@@ -1255,8 +1258,12 @@ fn preflight_agents(
 /// agent Daycare knows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum NotReady {
-    /// Not on PATH, or `--version` did not answer.
+    /// Not on PATH: it could not be started.
     Missing,
+    /// Found, but `--version` gave no answer in time.
+    TimedOut,
+    /// Found, but `--version` exited with an error.
+    Broken,
     /// A release or an operating system Daycare does not run it on; carries
     /// that error as written.
     Unsupported(String),
@@ -1389,6 +1396,16 @@ fn not_ready_message(kind: AgentKind, reason: &NotReady) -> String {
              PATH. Install it (https://code.claude.com/docs/en/setup), run `claude` once and sign \
              in, then run the same command again."
             .into(),
+        (AgentKind::Claude, TimedOut) => format!(
+            "Claude Code (`claude`) is on this computer's PATH, but `claude --version` did not \
+             answer within {} seconds. Run `claude` once and finish its setup, then run the same \
+             command again.",
+            LOCAL_PROBE_TIMEOUT.as_secs()
+        ),
+        (AgentKind::Claude, Broken) => "Claude Code (`claude`) is on this computer's PATH, but \
+             `claude --version` failed. Reinstall it (https://code.claude.com/docs/en/setup), \
+             then run the same command again."
+            .into(),
         (AgentKind::Claude, SignedOut) => "Claude Code is installed but not signed in. Run \
              `claude`, type `/login`, and sign in with a personal Pro or Max plan. Then run the \
              same command again."
@@ -1409,6 +1426,15 @@ fn not_ready_message(kind: AgentKind, reason: &NotReady) -> String {
             .into(),
         (AgentKind::Codex, Missing) => "Codex (`codex`) was not found on this computer's PATH. \
              Install it (https://developers.openai.com/codex/cli/), run `codex login`, then run \
+             the same command again."
+            .into(),
+        (AgentKind::Codex, TimedOut) => format!(
+            "Codex (`codex`) is on this computer's PATH, but `codex --version` did not answer \
+             within {} seconds. Run `codex` once, then run the same command again.",
+            LOCAL_PROBE_TIMEOUT.as_secs()
+        ),
+        (AgentKind::Codex, Broken) => "Codex (`codex`) is on this computer's PATH, but `codex \
+             --version` failed. Reinstall it (https://developers.openai.com/codex/cli/), then run \
              the same command again."
             .into(),
         (AgentKind::Codex, ApiKey) => "Codex is signed in with an API key. Daycare needs the \
@@ -1439,6 +1465,8 @@ fn not_ready_short(kind: AgentKind, reason: &NotReady) -> String {
     use NotReady::*;
     match (kind, reason) {
         (_, Missing) => "not found on PATH".into(),
+        (_, TimedOut) => "did not answer `--version` in time".into(),
+        (_, Broken) => "`--version` failed".into(),
         (AgentKind::Claude, SignedOut) => "not signed in (run claude, then /login)".into(),
         (AgentKind::Codex, SignedOut) => "not signed in (run codex login)".into(),
         (_, SignedOut) => "not signed in".into(),
@@ -1510,6 +1538,18 @@ const LOCAL_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const AGY_SIGN_IN_TIMEOUT: Duration = Duration::from_secs(15);
 /// One try and one retry.
 const AGY_SIGN_IN_ATTEMPTS: u32 = 2;
+
+/// `bin --version`, or why the agent is not ready: it could not be started
+/// (not on PATH), it gave no answer in time, or it answered with an error.
+/// The three are said differently, so a slow agent is never called missing.
+fn probe_version(bin: &str, timeout: Duration) -> std::result::Result<String, NotReady> {
+    match local_probe_within(bin, &["--version"], timeout) {
+        Probe::Finished(true, version) => Ok(version),
+        Probe::Finished(false, _) => Err(NotReady::Broken),
+        Probe::TimedOut => Err(NotReady::TimedOut),
+        Probe::Unavailable => Err(NotReady::Missing),
+    }
+}
 
 /// Local CLI inspection with a deadline; stdout is private, stderr discarded.
 fn local_probe(bin: &str, args: &[&str]) -> Option<(bool, String)> {
@@ -6335,13 +6375,42 @@ mod tests {
     #[test]
     fn each_reason_says_which_agent_and_what_is_wrong() {
         use AgentKind::{Claude, Codex};
-        let cases: [(AgentKind, NotReady, &str); 9] = [
+        let cases: [(AgentKind, NotReady, &str); 13] = [
             (
                 Claude,
                 NotReady::Missing,
                 "Claude Code (`claude`) was not found on this computer's PATH. Install it \
                  (https://code.claude.com/docs/en/setup), run `claude` once and sign in, then run \
                  the same command again. No pairing code was claimed.",
+            ),
+            // Found but slow, or found but failing: never called missing.
+            (
+                Claude,
+                NotReady::TimedOut,
+                "Claude Code (`claude`) is on this computer's PATH, but `claude --version` did \
+                 not answer within 5 seconds. Run `claude` once and finish its setup, then run \
+                 the same command again. No pairing code was claimed.",
+            ),
+            (
+                Claude,
+                NotReady::Broken,
+                "Claude Code (`claude`) is on this computer's PATH, but `claude --version` \
+                 failed. Reinstall it (https://code.claude.com/docs/en/setup), then run the same \
+                 command again. No pairing code was claimed.",
+            ),
+            (
+                Codex,
+                NotReady::TimedOut,
+                "Codex (`codex`) is on this computer's PATH, but `codex --version` did not \
+                 answer within 5 seconds. Run `codex` once, then run the same command again. No \
+                 pairing code was claimed.",
+            ),
+            (
+                Codex,
+                NotReady::Broken,
+                "Codex (`codex`) is on this computer's PATH, but `codex --version` failed. \
+                 Reinstall it (https://developers.openai.com/codex/cli/), then run the same \
+                 command again. No pairing code was claimed.",
             ),
             (
                 Claude,
@@ -6497,6 +6566,40 @@ mod tests {
             "not signed in (run codex login)"
         );
         assert_eq!(short(Claude, NotReady::Unchecked), "could not be checked");
+        assert_eq!(
+            short(Claude, NotReady::TimedOut),
+            "did not answer `--version` in time"
+        );
+        assert_eq!(short(Codex, NotReady::Broken), "`--version` failed");
+    }
+
+    /// `--version` that cannot start, that never answers, and that fails are
+    /// three different reasons, so a slow `claude` is not called missing.
+    #[test]
+    fn a_missing_a_slow_and_a_failing_agent_are_told_apart() {
+        let missing = std::env::temp_dir().join(format!(
+            "daycare-no-such-agent-{}/claude",
+            std::process::id()
+        ));
+        assert_eq!(
+            probe_version(missing.to_str().unwrap(), SHORT),
+            Err(NotReady::Missing)
+        );
+        let slow = fake_agy("version-slow", "exec /bin/sleep 5");
+        assert_eq!(
+            probe_version(slow.to_str().unwrap(), SHORT),
+            Err(NotReady::TimedOut)
+        );
+        let failing = fake_agy("version-fails", "echo 'broken install' >&2; exit 2");
+        assert_eq!(
+            probe_version(failing.to_str().unwrap(), SHORT),
+            Err(NotReady::Broken)
+        );
+        let fine = fake_agy("version-fine", "echo '2.1.258 (Claude Code)'");
+        assert_eq!(
+            probe_version(fine.to_str().unwrap(), SHORT).unwrap().trim(),
+            "2.1.258 (Claude Code)"
+        );
     }
 
     #[test]
