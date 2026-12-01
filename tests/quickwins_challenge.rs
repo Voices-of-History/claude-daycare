@@ -672,7 +672,7 @@ fn a_typed_yes_ends_with_sent_and_a_report_link_and_no_hash_on_the_sent_line() {
         &[
             "Sent: version 1",
             "Your report:",
-            "The report page shows your checks",
+            "Your report shows the checks as soon as they have run.",
         ],
     );
     assert!(!screen.contains("Delivered"), "{screen}");

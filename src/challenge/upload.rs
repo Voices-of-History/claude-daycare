@@ -49,7 +49,9 @@ pub fn manifest_sha256(files: &[OutputFile]) -> String {
 }
 
 /// The request body: the listing the owner saw, and their declaration, with
-/// the usage readings (`meter::for_platform`) when there are any.
+/// the usage readings (`meter::for_platform`) when there are any. A practice
+/// run sends `Declaration::practice` and no readings: the platform requires
+/// a direction and a tools list, and takes an empty list.
 pub fn submit_body(
     files: &[OutputFile],
     declaration: &Declaration,
@@ -345,6 +347,32 @@ mod tests {
             Some(&meter),
         );
         assert_eq!(body["declaration"]["meter"], meter);
+    }
+
+    /// What a practice run sends: the fixed direction, no tools, no meter,
+    /// and nothing else in the declaration. Within the platform's bounds
+    /// (`zDeclaration`: a direction of 1 to 500 characters once trimmed).
+    #[test]
+    fn a_practice_body_says_not_asked_names_no_tools_and_carries_no_meter() {
+        let body = submit_body(
+            &[file("entry.html", "<p>hi</p>")],
+            &Declaration::practice(),
+            None,
+        );
+        assert_eq!(
+            body["declaration"],
+            json!({"direction": "not asked (practice run)", "tools": []})
+        );
+        let direction = body["declaration"]["direction"].as_str().unwrap();
+        assert_eq!(direction, crate::challenge::submit::PRACTICE_DIRECTION);
+        assert_eq!(direction.trim(), direction);
+        assert!((1..=crate::challenge::submit::MAX_DIRECTION_CHARS)
+            .contains(&direction.chars().count()));
+        // Not one of the answers the questions take: it claims none.
+        assert!(crate::challenge::submit::DIRECTIONS
+            .iter()
+            .all(|(answer, _)| *answer != direction));
+        assert_eq!(body["files"][0]["path"], "entry.html");
     }
 
     #[test]

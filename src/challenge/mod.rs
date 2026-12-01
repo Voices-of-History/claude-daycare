@@ -14,6 +14,11 @@
 //! enrollment call and the folder itself. The interactive launch then
 //! verifies (`verify`), reads the meter (`meter`), and starts the client.
 //!
+//! A practice challenge runs lighter (`RunShape::Practice`): no usage
+//! readings, a shorter window, and at submit one typed yes instead of the
+//! declaration questions. Whether a challenge is practice is the platform's
+//! answer for it, never the folder's record. `--full` keeps the whole run.
+//!
 //! Every platform call goes through `PlatformClient` with the identity token,
 //! so the release header is sent and a 426 makes `main` update once and run
 //! the same command again.
@@ -113,17 +118,21 @@ fn no_practice_error(runner: &str, platform_url: &str) -> Error {
     ))
 }
 
-/// The first practice (always-open) challenge in a list response, by id.
+/// The first practice challenge in a list response, by id: one the platform
+/// flags `practice: true`, else one with no flag that closes in the year 9999
+/// (`folder::is_practice`). One flagged `practice: false` never is.
 fn pick_practice(value: &Value) -> Option<String> {
     let list = value.get("challenges").unwrap_or(value).as_array()?;
+    let practice = |challenge: &&Value| {
+        folder::is_practice(
+            challenge.get("closes_at").and_then(Value::as_str),
+            folder::practice_flag(challenge),
+        )
+    };
     list.iter()
+        .find(|challenge| folder::practice_flag(challenge) == Some(true))
+        .or_else(|| list.iter().find(practice))
         .map(list_summary)
-        .find(|summary| summary["practice"].as_bool() == Some(true))
-        .or_else(|| {
-            list.iter()
-                .map(list_summary)
-                .find(|summary| summary["always_open"].as_bool() == Some(true))
-        })
         .and_then(|summary| summary["id"].as_str().map(str::to_string))
         .or_else(|| {
             // Exact id match, for a platform that uses "practice" as an id.
@@ -197,6 +206,39 @@ pub struct StartRequest<'a> {
     pub separate_codex_home: bool,
     /// The clock for meter readings.
     pub now: fn() -> String,
+}
+
+/// How much a challenge run asks of its owner.
+///
+/// Whether a challenge is practice is the platform's answer for it: the
+/// challenge record `challenge start` and `challenge submit` each fetch, read
+/// with `folder::is_practice` (its `practice` flag when it has one, true or
+/// false; without one, a close in the year 9999). Never the folder's record,
+/// which the session can write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunShape {
+    /// Every challenge, and a practice one under `--full`: usage readings
+    /// before and after the session, every check in the window, and the
+    /// declaration questions at submit.
+    Full,
+    /// A practice challenge: no usage readings and no `meter/`, a shorter
+    /// window, and one typed yes at submit.
+    Practice,
+}
+
+impl RunShape {
+    /// `practice`: the platform's answer. `full`: the owner's `--full`.
+    pub fn new(practice: bool, full: bool) -> RunShape {
+        if practice && !full {
+            RunShape::Practice
+        } else {
+            RunShape::Full
+        }
+    }
+
+    pub fn is_practice(self) -> bool {
+        self == RunShape::Practice
+    }
 }
 
 /// Codex reads managed and system configuration that no flag can leave out.
@@ -276,8 +318,16 @@ fn inherited_daycare_env() -> Vec<String> {
     names
 }
 
-/// `challenge start <id>`, with or without `--print`.
+/// `challenge start <id>`, with or without `--print`: `start_with` without
+/// `--full`, so a practice challenge runs lighter.
 pub fn start(request: StartRequest<'_>, out: Out) -> Result<()> {
+    start_with(request, false, out)
+}
+
+/// `challenge start <id>`. `full` is `--full`: a practice challenge keeps the
+/// whole run (readings, every check). It changes nothing for any other
+/// challenge.
+pub fn start_with(request: StartRequest<'_>, full: bool, out: Out) -> Result<()> {
     refuse_inside_session("challenge start")?;
     let StartRequest {
         layout,
@@ -386,6 +436,7 @@ pub fn start(request: StartRequest<'_>, out: Out) -> Result<()> {
             )));
         }
     }
+    let shape = RunShape::new(detail.is_practice(), full);
     let challenge_folder = challenge_root.join(sanitize_segment(&detail.id));
     // Generated client files live under Daycare's own folder, outside the
     // challenge folder, where the session's deny rules cover them.
@@ -424,7 +475,7 @@ pub fn start(request: StartRequest<'_>, out: Out) -> Result<()> {
         "challenge_id": detail.id,
         "challenge_slug": detail.slug,
         // So `challenge submit practice` can find this folder offline.
-        "practice": detail.always_open(),
+        "practice": detail.is_practice(),
         "title": detail.title,
         "entry_id": entry_id,
         "actor_id": active.identity.identity_id,
@@ -441,7 +492,12 @@ pub fn start(request: StartRequest<'_>, out: Out) -> Result<()> {
         inputs: &staged,
         approved: &reconciled.approved,
         entry,
+        readings: !shape.is_practice(),
     })?;
+    if shape.is_practice() {
+        // An earlier full run's readings would read as this run's at submit.
+        launch::remove_stale_meter(&challenge_folder)?;
+    }
 
     create_private_dir(layout.root())?;
     create_private_dir(&private_root)?;
@@ -481,14 +537,20 @@ pub fn start(request: StartRequest<'_>, out: Out) -> Result<()> {
                 title: &detail.title,
                 approved,
                 excluded: &plan.excluded,
-                notes: launch::notes(client),
+                notes: match shape {
+                    RunShape::Full => launch::notes(client),
+                    RunShape::Practice => launch::practice_notes(client),
+                },
+                shape,
+                // `--full` matters to submit only on a practice challenge.
+                submit_full: full && detail.is_practice(),
                 now,
             },
             out,
         );
     }
 
-    let notes = notes(client);
+    let notes = notes(client, shape);
     let launch = &plan.launch;
     let command = launch.shell_command();
     out.emit(
@@ -538,19 +600,32 @@ pub fn start(request: StartRequest<'_>, out: Out) -> Result<()> {
     Ok(())
 }
 
-fn notes(client: Client) -> Vec<&'static str> {
+/// `--print`'s notes. A practice run asks for no account of the work and
+/// makes Claude Code's check optional, as its window does; every caveat stays.
+fn notes(client: Client, shape: RunShape) -> Vec<&'static str> {
+    let practice = shape.is_practice();
     let mut notes = vec![
         "Daycare does not start this session for you. Run the command above when you are ready.",
         "Only output/ is ever uploaded, and only after you type yes.",
-        "A program running as you can still read what you can read. Your account of how the \
-         work was done is self-reported.",
+        if practice {
+            "A program running as you can still read what you can read."
+        } else {
+            "A program running as you can still read what you can read. Your account of how the \
+             work was done is self-reported."
+        },
     ];
     match client {
         Client::Claude => notes.extend([
             "Deny rules bind Claude's file tools, not shell commands.",
-            "Claude starts on the brief by itself. Before you type /exit, run /status, /memory \
-             and /mcp in it: no CLAUDE.md outside this folder and no MCP server you did not \
-             approve should be listed. If one is, do not send the files.",
+            if practice {
+                "Claude starts on the brief by itself. Optional: before you type /exit, run \
+                 /status, /memory and /mcp in it to see what this session loaded. If it lists \
+                 anything you did not approve, do not type yes."
+            } else {
+                "Claude starts on the brief by itself. Before you type /exit, run /status, \
+                 /memory and /mcp in it: no CLAUDE.md outside this folder and no MCP server you \
+                 did not approve should be listed. If one is, do not send the files."
+            },
         ]),
         Client::Codex => notes.extend([
             "Codex's workspace-write sandbox limits writes to this folder, not reads.",
@@ -573,6 +648,33 @@ fn notes(client: Client) -> Vec<&'static str> {
 mod tests {
     use super::*;
 
+    /// Only the platform's answer makes a run practice, and `--full` undoes
+    /// it; `--full` on any other challenge changes nothing.
+    #[test]
+    fn a_run_is_practice_only_when_the_platform_says_so_and_full_is_not_given() {
+        assert_eq!(RunShape::new(true, false), RunShape::Practice);
+        assert_eq!(RunShape::new(true, true), RunShape::Full);
+        assert_eq!(RunShape::new(false, false), RunShape::Full);
+        assert_eq!(RunShape::new(false, true), RunShape::Full);
+        assert!(RunShape::Practice.is_practice());
+        assert!(!RunShape::Full.is_practice());
+        // What the platform sends for a practice challenge: its close alone.
+        let platform = |record: Value| ChallengeDetail::parse(&record).unwrap().is_practice();
+        assert!(platform(
+            json!({"id": "p-1", "closes_at": "9999-12-30T00:00:00.000Z"})
+        ));
+        assert!(platform(json!({"id": "p-1", "practice": true})));
+        assert!(!platform(
+            json!({"id": "c-1", "closes_at": "2099-11-20T00:00:00Z"})
+        ));
+        assert!(!platform(json!({"id": "c-1"})));
+        // A ranked challenge that never closes, once the platform sends the
+        // flag: not practice.
+        assert!(!platform(
+            json!({"id": "c-1", "closes_at": "9999-12-30T00:00:00.000Z", "practice": false})
+        ));
+    }
+
     #[test]
     fn practice_resolves_to_the_flagged_challenge_first() {
         let value = json!({"challenges": [
@@ -584,6 +686,17 @@ mod tests {
         assert_eq!(pick_practice(&dated).as_deref(), Some("p-7"));
         let none = json!([{"id": "c-1", "closes_at": "2026-12-01T00:00:00Z"}]);
         assert_eq!(pick_practice(&none), None);
+        // A ranked challenge that never closes is not `practice` once the
+        // platform flags it false; an unflagged 9999 close after it still is.
+        let ranked = json!([
+            {"id": "c-9", "closes_at": "9999-12-30T00:00:00Z", "practice": false},
+        ]);
+        assert_eq!(pick_practice(&ranked), None);
+        let both = json!([
+            {"id": "c-9", "closes_at": "9999-12-30T00:00:00Z", "practice": false},
+            {"id": "p-7", "closes_at": "9999-12-30T00:00:00Z"},
+        ]);
+        assert_eq!(pick_practice(&both).as_deref(), Some("p-7"));
     }
 
     #[test]

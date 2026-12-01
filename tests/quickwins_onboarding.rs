@@ -353,7 +353,7 @@ fn an_unreachable_platform_says_so_and_keeps_the_code_good() {
         &[
             "could not reach Claude Daycare",
             "Check your internet connection",
-            "A code that was not used stays good for the rest of its 10 minutes.",
+            "A code that was not used stays good until it expires.",
         ],
     );
     assert_clean(&out);
@@ -366,7 +366,8 @@ fn a_refused_code_on_a_new_computer_fails_and_says_to_get_a_fresh_prompt() {
     let out = rig.quickstart(&[]);
     let all = text(&out);
     assert_eq!(out.status.code(), Some(1), "{all}");
-    has_all(&all, &["10 minutes", "fresh setup prompt"]);
+    has_all(&all, &["works once and expires", "fresh setup prompt"]);
+    assert!(!all.contains("minute"), "{all}");
     assert_clean(&out);
 }
 

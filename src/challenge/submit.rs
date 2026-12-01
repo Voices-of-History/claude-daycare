@@ -17,13 +17,21 @@
 //! 7. record the meter readings `challenge start` left in `meter/` in the
 //!    folder's record, then deliver (`upload`): POST, one PUT per file, confirm.
 //!
+//! A practice run (`RunShape::Practice`) asks only for the `yes`. Its
+//! declaration is fixed (`Declaration::practice`: `PRACTICE_DIRECTION`, no
+//! tools), so the entry never claims an answer the owner did not give, and
+//! no meter reading goes with it, whatever `meter/` holds. Whether a run is
+//! practice is the platform's answer in step 3, never the folder's record,
+//! which the session can write; `--full` asks the questions anyway.
+//!
 //! A resubmission is a new version; only a confirmed one counts.
 
 use crate::approval::scan::Roots;
 use crate::approval::{reconcile, Approval, Prompt};
-use crate::challenge::folder::{validate_challenge_id, RECORD_FILE};
+use crate::challenge::folder::{is_practice, practice_flag, validate_challenge_id, RECORD_FILE};
 use crate::challenge::scan::{self as secret_scan, CredentialFiles, FindingKind, SecretSet};
 use crate::challenge::upload::{self, Delivered, Delivery};
+use crate::challenge::RunShape;
 use crate::config::Config;
 use crate::identity::{device_token_account, token_account, Identities};
 use crate::keychain::TokenStore;
@@ -635,9 +643,25 @@ impl ChallengeFolder {
 /// The owner's account of how the work was done. Self-reported, and said so.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declaration {
-    /// `none`, `light` or `heavy`, the web page's three answers.
+    /// `none`, `light` or `heavy`, the web page's three answers, or
+    /// `PRACTICE_DIRECTION` when nothing was asked.
     pub direction: String,
     pub tools: Vec<String>,
+}
+
+/// The direction a practice run sends: it says the question was not asked,
+/// rather than give an answer (such as `none`) the owner never gave. The
+/// platform requires a direction and a tools list, which may be empty.
+pub const PRACTICE_DIRECTION: &str = "not asked (practice run)";
+
+impl Declaration {
+    /// A practice run's declaration: nothing asked, no tools named.
+    pub fn practice() -> Declaration {
+        Declaration {
+            direction: PRACTICE_DIRECTION.into(),
+            tools: Vec::new(),
+        }
+    }
 }
 
 /// The web page's answers, in the same words.
@@ -824,10 +848,31 @@ pub struct Submitted {
     pub report_url: String,
 }
 
-/// Steps 3–7. The caller has already refused `--json`, a missing terminal and
-/// the session marker.
+/// Whether the platform's challenge record says practice, read as
+/// `challenge start` reads it (`folder::is_practice`): its `practice` flag
+/// when it has one, true or false; without one, a close in the year 9999.
+fn platform_says_practice(record: &Value) -> bool {
+    is_practice(
+        record.get("closes_at").and_then(Value::as_str),
+        practice_flag(record),
+    )
+}
+
+/// Steps 3–7 without `--full`: a practice challenge asks only for the yes.
 pub fn run(
     request: SubmitRequest<'_>,
+    prompt: &mut dyn Prompt,
+    screen: &mut dyn Write,
+) -> Result<Submitted> {
+    run_with(request, false, prompt, screen)
+}
+
+/// Steps 3–7. The caller has already refused `--json`, a missing terminal and
+/// the session marker. `full` is `--full`: a practice challenge asks the
+/// declaration questions and sends the readings as any other does.
+pub fn run_with(
+    request: SubmitRequest<'_>,
+    full: bool,
     prompt: &mut dyn Prompt,
     screen: &mut dyn Write,
 ) -> Result<Submitted> {
@@ -863,6 +908,13 @@ pub fn run(
             )));
         }
     }
+    // The platform's answer, not the folder's record: the agent can write
+    // the folder, and must not be able to skip the questions.
+    let practice = platform_says_practice(record);
+    let shape = RunShape::new(practice, full);
+    // A command this run suggests keeps `--full` where it matters (a
+    // practice challenge), so following it never drops the questions.
+    let full_flag = if practice && full { " --full" } else { "" };
     let limits = Limits::from_challenge(&challenge);
 
     let manifest = collect_output(&folder.output_dir(), &limits).map_err(|error| {
@@ -870,7 +922,7 @@ pub fn run(
             // The agent stopped before it wrote anything: say how to go back.
             Error::new(format!(
                 "{}. Start the challenge again and let your agent finish (it puts its files in \
-                 {OUTPUT_FOLDER}/): {} challenge start {}",
+                 {OUTPUT_FOLDER}/): {} challenge start {}{full_flag}",
                 error.message(),
                 crate::hints::runner(),
                 folder.challenge_id
@@ -911,19 +963,32 @@ pub fn run(
     writeln!(screen, "The local secret scan found nothing.")?;
     screen.flush()?;
 
-    let declaration = ask_declaration(prompt, screen)?;
-
-    // Said before the yes, because they go with the entry: the share of the
-    // weekly allowance used before and after the session, nothing else.
-    let readings = folder.meter_readings();
-    let sent_meter = readings.as_ref().and_then(super::meter::for_platform);
-    if let Some(meter) = &sent_meter {
-        writeln!(
-            screen,
-            "Your usage readings go with your entry, self-reported: {}.",
-            super::meter::describe(meter)
-        )?;
-    }
+    let (declaration, readings, sent_meter) = match shape {
+        RunShape::Full => {
+            let declaration = ask_declaration(prompt, screen)?;
+            // Said before the yes, because they go with the entry: the share
+            // of the weekly allowance used before and after the session,
+            // nothing else.
+            let readings = folder.meter_readings();
+            let sent_meter = readings.as_ref().and_then(super::meter::for_platform);
+            if let Some(meter) = &sent_meter {
+                writeln!(
+                    screen,
+                    "Your usage readings go with your entry, self-reported: {}.",
+                    super::meter::describe(meter)
+                )?;
+            }
+            (declaration, readings, sent_meter)
+        }
+        // No questions and no readings: a `meter/` here is not this run's.
+        RunShape::Practice => {
+            writeln!(
+                screen,
+                "This is a practice run, so there are no questions about how the work was done."
+            )?;
+            (Declaration::practice(), None, None)
+        }
+    };
 
     writeln!(screen)?;
     screen.flush()?;
@@ -933,8 +998,8 @@ pub fn run(
     ));
     if !is_yes(&answer) {
         return Err(Error::new(format!(
-            "you did not type yes, so nothing was sent. Run `{} challenge submit` again when you \
-             are ready",
+            "you did not type yes, so nothing was sent. Run `{} challenge submit{full_flag}` \
+             again when you are ready",
             crate::hints::runner()
         )));
     }
@@ -994,9 +1059,11 @@ pub fn run(
         manifest.files.len(),
     )?;
     writeln!(screen, "{report_label}: {report_url}")?;
+    // True whether the platform runs the checks at once (as it can for
+    // practice) or the team runs them later: the runner cannot tell which.
     writeln!(
         screen,
-        "The report page shows your checks once the team has run them."
+        "Your report shows the checks as soon as they have run."
     )?;
     writeln!(
         screen,
@@ -1011,7 +1078,8 @@ pub fn run(
     })
 }
 
-/// The CLI's `challenge submit`, after `main` has chosen the identity.
+/// The CLI's `challenge submit`, after `main` has chosen the identity:
+/// `submit_with` without `--full`.
 pub fn submit(
     layout: &Layout,
     store: &dyn TokenStore,
@@ -1019,6 +1087,31 @@ pub fn submit(
     folder: ChallengeFolder,
     challenge_root: &Path,
     submitted_at: &str,
+    out: Out,
+) -> Result<()> {
+    submit_with(
+        layout,
+        store,
+        active,
+        folder,
+        challenge_root,
+        submitted_at,
+        false,
+        out,
+    )
+}
+
+/// `challenge submit [--full]`. `full` is `--full`: a practice challenge
+/// asks the declaration questions too (`run_with`).
+#[allow(clippy::too_many_arguments)]
+pub fn submit_with(
+    layout: &Layout,
+    store: &dyn TokenStore,
+    active: &Active,
+    folder: ChallengeFolder,
+    challenge_root: &Path,
+    submitted_at: &str,
+    full: bool,
     out: Out,
 ) -> Result<()> {
     crate::approval::require_terminal(out.json, "challenge submit")?;
@@ -1034,7 +1127,7 @@ pub fn submit(
     let platform = PlatformClient::new(&active.platform_url);
     let uploader = SignedUploader::new();
     let mut stdout = std::io::stdout();
-    run(
+    run_with(
         SubmitRequest {
             platform: &platform,
             uploader: &uploader,
@@ -1043,6 +1136,7 @@ pub fn submit(
             secrets: &secrets,
             submitted_at,
         },
+        full,
         &mut crate::approval::TerminalPrompt,
         &mut stdout,
     )
@@ -1282,6 +1376,41 @@ mod tests {
             &mut screen
         )
         .is_err());
+    }
+
+    /// Practice is read from the platform's record in either shape it
+    /// answers, as `challenge start` reads it.
+    #[test]
+    fn the_platforms_record_says_whether_a_run_is_practice() {
+        for (record, practice) in [
+            (json!({"closes_at": "9999-12-30T00:00:00.000Z"}), true),
+            (json!({"practice": true}), true),
+            (json!({"closes_at": "2099-11-20T00:00:00Z"}), false),
+            (
+                json!({"closes_at": "2099-11-20T00:00:00Z", "practice": "yes"}),
+                false,
+            ),
+            (json!({}), false),
+            // The flag decides whenever it is there: a ranked challenge that
+            // never closes is not practice.
+            (
+                json!({"closes_at": "9999-12-30T00:00:00.000Z", "practice": false}),
+                false,
+            ),
+            (
+                json!({"closes_at": "2099-11-20T00:00:00Z", "practice": true}),
+                true,
+            ),
+        ] {
+            assert_eq!(platform_says_practice(&record), practice, "{record}");
+        }
+        assert_eq!(
+            Declaration::practice(),
+            Declaration {
+                direction: "not asked (practice run)".into(),
+                tools: vec![],
+            }
+        );
     }
 
     #[test]
