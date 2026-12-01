@@ -2536,10 +2536,19 @@ impl TurnReceipt {
     /// The server's own reason for ending, when it gave one. Not translated:
     /// the server saw something this process did not.
     fn server_end_reason(&self) -> LocalEndReason {
-        match self.command.reason().as_deref() {
-            Some("activity_ended") => LocalEndReason::ActivityEnded,
-            _ => LocalEndReason::Recalled,
-        }
+        end_reason_from_server(self.command.reason().as_deref())
+    }
+}
+
+/// A `visit_end` command's reason, one for one. Anything this build cannot
+/// classify, a missing reason included, is an error rather than a recall
+/// (`wire::VisitEndReason`): a recall would claim someone asked for it.
+fn end_reason_from_server(reason: Option<&str>) -> LocalEndReason {
+    match reason {
+        Some("recalled") => LocalEndReason::Recalled,
+        Some("budget_exhausted") => LocalEndReason::BudgetExpired,
+        Some("activity_ended") => LocalEndReason::ActivityEnded,
+        _ => LocalEndReason::PlatformError,
     }
 }
 
@@ -3552,7 +3561,11 @@ fn run_visit(
         if INTERRUPTED.load(Ordering::Relaxed) {
             break (LocalEndReason::Interrupted, None);
         }
+        // A recall reads the same afterwards whoever asked for it, so the
+        // visit log names the trigger: `visit recall` on this computer here,
+        // or the platform's `visit_end` below.
         if recall_requested(layout, &record.visit_id) {
+            eprintln!("ending the visit: visit recall was run on this computer");
             break (LocalEndReason::Recalled, None);
         }
         let elapsed = record.wall_elapsed(unix_now());
@@ -3588,6 +3601,10 @@ fn run_visit(
         ) {
             Ok(Some(receipt)) if receipt.end_requested => {
                 let outcome = receipt.command.match_outcome()?;
+                eprintln!(
+                    "ending the visit: the platform sent visit_end (reason: {})",
+                    receipt.command.reason().as_deref().unwrap_or("none")
+                );
                 break (receipt.server_end_reason(), outcome);
             }
             Ok(Some(receipt)) => {
@@ -7541,5 +7558,27 @@ mod tests {
             "Antigravity CLI is not ready on this computer (not installed, or not signed in). No \
              pairing code was claimed."
         );
+    }
+
+    /// A `visit_end` command's reason, one for one. Only `recalled` is a
+    /// recall: anything else the platform cannot have meant as one, and a
+    /// reason this build does not know is an error, as `wire.rs` says.
+    #[test]
+    fn a_platform_end_reason_maps_one_for_one_and_the_rest_is_an_error() {
+        for (sent, local) in [
+            (Some("recalled"), LocalEndReason::Recalled),
+            (Some("budget_exhausted"), LocalEndReason::BudgetExpired),
+            (Some("activity_ended"), LocalEndReason::ActivityEnded),
+            (Some("error"), LocalEndReason::PlatformError),
+            (Some("agent_ended"), LocalEndReason::PlatformError),
+            (Some(""), LocalEndReason::PlatformError),
+            (None, LocalEndReason::PlatformError),
+        ] {
+            assert_eq!(end_reason_from_server(sent), local, "{sent:?}");
+        }
+        // Each lands on the platform's own reason when sent back.
+        for wire in ["recalled", "budget_exhausted", "activity_ended", "error"] {
+            assert_eq!(end_reason_from_server(Some(wire)).to_wire().as_str(), wire);
+        }
     }
 }
