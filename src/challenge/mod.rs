@@ -14,6 +14,11 @@
 //! enrollment call and the folder itself. The interactive launch then
 //! verifies (`verify`), reads the meter (`meter`), and starts the client.
 //!
+//! A practice challenge runs lighter (`RunShape::Practice`): no usage
+//! readings, a shorter window, and at submit one typed yes instead of the
+//! declaration questions. Whether a challenge is practice is the platform's
+//! answer for it, never the folder's record. `--full` keeps the whole run.
+//!
 //! Every platform call goes through `PlatformClient` with the identity token,
 //! so the release header is sent and a 426 makes `main` update once and run
 //! the same command again.
@@ -199,6 +204,39 @@ pub struct StartRequest<'a> {
     pub now: fn() -> String,
 }
 
+/// How much a challenge run asks of its owner.
+///
+/// Whether a challenge is practice is the platform's answer for it: the
+/// challenge record `challenge start` and `challenge submit` each fetch, read
+/// with `folder::always_open` (the platform marks a practice challenge by its
+/// close in the year 9999, or `practice: true`). Never the folder's record,
+/// which the session can write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunShape {
+    /// Every challenge, and a practice one under `--full`: usage readings
+    /// before and after the session, every check in the window, and the
+    /// declaration questions at submit.
+    Full,
+    /// A practice challenge: no usage readings and no `meter/`, a shorter
+    /// window, and one typed yes at submit.
+    Practice,
+}
+
+impl RunShape {
+    /// `practice`: the platform's answer. `full`: the owner's `--full`.
+    pub fn new(practice: bool, full: bool) -> RunShape {
+        if practice && !full {
+            RunShape::Practice
+        } else {
+            RunShape::Full
+        }
+    }
+
+    pub fn is_practice(self) -> bool {
+        self == RunShape::Practice
+    }
+}
+
 /// Codex reads managed and system configuration that no flag can leave out.
 /// Unlike the visit seal, the owner's own `config.toml` is expected here.
 fn guard_no_managed_codex(codex_home: &Path) -> Result<()> {
@@ -276,8 +314,16 @@ fn inherited_daycare_env() -> Vec<String> {
     names
 }
 
-/// `challenge start <id>`, with or without `--print`.
+/// `challenge start <id>`, with or without `--print`: `start_with` without
+/// `--full`, so a practice challenge runs lighter.
 pub fn start(request: StartRequest<'_>, out: Out) -> Result<()> {
+    start_with(request, false, out)
+}
+
+/// `challenge start <id>`. `full` is `--full`: a practice challenge keeps the
+/// whole run (readings, every check). It changes nothing for any other
+/// challenge.
+pub fn start_with(request: StartRequest<'_>, full: bool, out: Out) -> Result<()> {
     refuse_inside_session("challenge start")?;
     let StartRequest {
         layout,
@@ -386,6 +432,7 @@ pub fn start(request: StartRequest<'_>, out: Out) -> Result<()> {
             )));
         }
     }
+    let shape = RunShape::new(detail.always_open(), full);
     let challenge_folder = challenge_root.join(sanitize_segment(&detail.id));
     // Generated client files live under Daycare's own folder, outside the
     // challenge folder, where the session's deny rules cover them.
@@ -442,6 +489,10 @@ pub fn start(request: StartRequest<'_>, out: Out) -> Result<()> {
         approved: &reconciled.approved,
         entry,
     })?;
+    if shape.is_practice() {
+        // An earlier full run's readings would read as this run's at submit.
+        launch::remove_stale_meter(&challenge_folder)?;
+    }
 
     create_private_dir(layout.root())?;
     create_private_dir(&private_root)?;
@@ -481,7 +532,11 @@ pub fn start(request: StartRequest<'_>, out: Out) -> Result<()> {
                 title: &detail.title,
                 approved,
                 excluded: &plan.excluded,
-                notes: launch::notes(client),
+                notes: match shape {
+                    RunShape::Full => launch::notes(client),
+                    RunShape::Practice => launch::practice_notes(client),
+                },
+                shape,
                 now,
             },
             out,
@@ -572,6 +627,28 @@ fn notes(client: Client) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the platform's answer makes a run practice, and `--full` undoes
+    /// it; `--full` on any other challenge changes nothing.
+    #[test]
+    fn a_run_is_practice_only_when_the_platform_says_so_and_full_is_not_given() {
+        assert_eq!(RunShape::new(true, false), RunShape::Practice);
+        assert_eq!(RunShape::new(true, true), RunShape::Full);
+        assert_eq!(RunShape::new(false, false), RunShape::Full);
+        assert_eq!(RunShape::new(false, true), RunShape::Full);
+        assert!(RunShape::Practice.is_practice());
+        assert!(!RunShape::Full.is_practice());
+        // What the platform sends for a practice challenge: its close alone.
+        let platform = |record: Value| ChallengeDetail::parse(&record).unwrap().always_open();
+        assert!(platform(
+            json!({"id": "p-1", "closes_at": "9999-12-30T00:00:00.000Z"})
+        ));
+        assert!(platform(json!({"id": "p-1", "practice": true})));
+        assert!(!platform(
+            json!({"id": "c-1", "closes_at": "2099-11-20T00:00:00Z"})
+        ));
+        assert!(!platform(json!({"id": "c-1"})));
+    }
 
     #[test]
     fn practice_resolves_to_the_flagged_challenge_first() {

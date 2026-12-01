@@ -35,6 +35,11 @@
 //! before the typed yes: a check that shows something unapproved means the
 //! files are not sent.
 //!
+//! A practice run (`RunShape::Practice`) asks for one optional check in
+//! place of these (`claude_practice_check`, `codex_practice_check`), made at
+//! the same point and with the same consequence. What is checked before
+//! launch, and the exclusion itself, are the same for every run.
+//!
 //! The challenge fixtures, `tests/fixtures/codex-prompt-input-challenge*.json`,
 //! are synthetic: the part kinds and texts of the 0.158 visit captures beside
 //! them, with `{{FOLDER}}` and `{{AGENTS_MD}}` filled in at test time.
@@ -150,6 +155,21 @@ pub fn codex_manual_checks() -> Vec<String> {
          there; if anything else is, do not type yes when you are asked to send the files."
             .into(),
     ]
+}
+
+/// A practice run's one check in Claude Code, in place of
+/// `claude_manual_checks`. Optional, and still made before anything is sent.
+pub fn claude_practice_check() -> String {
+    "Optional: before you type /exit, run /status, /memory and /mcp in Claude Code to see what \
+     this session loaded. If it lists anything you did not approve, do not type yes."
+        .into()
+}
+
+/// A practice run's one check in Codex, in place of `codex_manual_checks`.
+pub fn codex_practice_check() -> String {
+    "Optional: before you type /exit, run /mcp in Codex to see which MCP servers this session \
+     loaded. If it lists one you did not approve, do not type yes."
+        .into()
 }
 
 /// Codex CLI 0.158.0 or newer: `--disable` must know every feature name.
