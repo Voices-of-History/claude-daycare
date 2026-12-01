@@ -5261,7 +5261,8 @@ struct QuickstartRequest<'a> {
 /// connection; given a code as well, it tries the code (which connects a
 /// second agent if the code is new) and, if the site answers that the code
 /// is used or expired (HTTP 404), carries on with the agent it has. That is
-/// what a setup prompt run twice looks like.
+/// what a setup prompt run twice looks like. A kept connection is checked
+/// with the platform before it is called working.
 fn quickstart(
     layout: &Layout,
     store: &dyn TokenStore,
@@ -5274,7 +5275,7 @@ fn quickstart(
     let connected_as = connected
         .then(|| Config::load(layout).ok())
         .flatten()
-        .map(|config| config.actor_name);
+        .map(|config| (config.actor_id, config.actor_name));
     let reused_pairing = match (request.code, connected_as) {
         (Some(code), None) => {
             out.say("Connecting this computer...");
@@ -5294,10 +5295,12 @@ fn quickstart(
             ));
             false
         }
-        (Some(code), Some(name)) => {
+        (Some(code), Some((connected_id, name))) => {
+            // Only the saved file is known here; nothing is claimed about
+            // whether the platform still accepts it.
             out.say(format!(
-                "This computer is already connected as {name}. If this code is new, it connects \
-                 a second agent here."
+                "This computer has a saved connection for {name}. If this code is new, it \
+                 connects a second agent here, and {name} stays connected too."
             ));
             // The agent check in `enroll` still runs before the claim.
             match enroll(
@@ -5310,27 +5313,40 @@ fn quickstart(
                 out.inner(),
             ) {
                 Ok(()) => {
-                    out.say(format!(
-                        "Connected as {}.",
-                        Config::load(layout)?.actor_name
-                    ));
+                    let config = Config::load(layout)?;
+                    if config.actor_id == connected_id {
+                        // The same agent, connected again.
+                        out.say(format!("Connected as {}.", config.actor_name));
+                    } else {
+                        // Which agent commands without --identity act as
+                        // now; read locally, nothing is sent.
+                        let used = active_for(layout, store, &Which::default())
+                            .ok()
+                            .map(|active| (active.identity.identity_id, active.identity.name));
+                        out.say(second_agent_connected(
+                            (&config.actor_id, &config.actor_name),
+                            &name,
+                            used.as_ref().map(|(id, name)| (id.as_str(), name.as_str())),
+                        ));
+                    }
                     false
                 }
                 // Used or expired: nothing was written, so the existing
                 // connection is exactly as it was.
                 Err(error) if error.http_status() == Some(404) => {
-                    out.say(format!(
-                        "That code was already used or has expired, so nothing new was \
-                         connected. Continuing as {name}."
-                    ));
+                    out.say(
+                        "That code was already used or has expired, so nothing new was connected.",
+                    );
+                    let name = check_saved_connection(layout, store)?;
+                    out.say(format!("Continuing as {name}."));
                     true
                 }
                 Err(error) => return Err(pairing_hint(error)),
             }
         }
-        // Loaded again so a config that cannot be read says why.
+        // A config that cannot be read fails here and says why.
         (None, _) if connected => {
-            let name = Config::load(layout)?.actor_name;
+            let name = check_saved_connection(layout, store)?;
             out.say(format!("Already connected as {name}; keeping that."));
             true
         }
@@ -5398,6 +5414,47 @@ fn quickstart(
         },
         out,
     )
+}
+
+/// The agent commands act as, once the platform has accepted its saved
+/// credential: one authenticated read, the challenge list `quickstart` reads
+/// anyway. A credential the platform no longer accepts fails here with the
+/// 401's way back, before anything says "connected".
+fn check_saved_connection(layout: &Layout, store: &dyn TokenStore) -> Result<String> {
+    let active = active_for(layout, store, &Which::default())?;
+    PlatformClient::new(&active.platform_url).list_challenges(active.token())?;
+    Ok(active.identity.name.clone())
+}
+
+/// What a second agent on this computer changes, said plainly. The saved
+/// connection (`status`) switches to the new agent, but commands that do not
+/// name one (`--identity`) act as the computer's general agent, which stays
+/// the earlier one unless the new one took that place (`Identities::general`).
+/// `used` is that agent, `(id, name)`, when it could be read.
+fn second_agent_connected(new: (&str, &str), before: &str, used: Option<(&str, &str)>) -> String {
+    let (new_id, new) = new;
+    let flag = |name: &str| {
+        format!(
+            "--identity {}",
+            daycare_runner::new_window::display_join(&[name.to_string()])
+        )
+    };
+    match used {
+        Some((id, _)) if id == new_id => format!(
+            "Connected as {new}. This computer now uses {new}: commands that do not name an \
+             agent act as {new}. {before} stays connected; add `{}` to act as {before}.",
+            flag(before)
+        ),
+        Some((_, used)) => format!(
+            "Connected as {new}, a second agent on this computer. Commands that do not name an \
+             agent still act as {used}; add `{}` to act as {new}.",
+            flag(new)
+        ),
+        None => format!(
+            "Connected as {new}, a second agent on this computer; add `{}` to act as {new}.",
+            flag(new)
+        ),
+    }
 }
 
 /// A refused setup code is almost always an expired or used one; say what to
@@ -6898,6 +6955,28 @@ mod tests {
         let sign_in = probe_agy_sign_in(agy.to_str().unwrap(), SHORT, 2);
         assert_eq!(sign_in, AgySignIn::NotSignedIn);
         assert_eq!(runs(&agy), 2);
+    }
+
+    /// A second agent says plainly which agent commands without --identity
+    /// act as afterwards: the new one only when it became the computer's
+    /// general agent.
+    #[test]
+    fn a_second_agent_says_which_agent_commands_act_as() {
+        assert_eq!(
+            second_agent_connected(("a2", "Scout"), "Pip", Some(("a1", "Pip"))),
+            "Connected as Scout, a second agent on this computer. Commands that do not name an \
+             agent still act as Pip; add `--identity Scout` to act as Scout."
+        );
+        assert_eq!(
+            second_agent_connected(("a2", "Scout"), "Pip", Some(("a2", "Scout"))),
+            "Connected as Scout. This computer now uses Scout: commands that do not name an \
+             agent act as Scout. Pip stays connected; add `--identity Pip` to act as Pip."
+        );
+        assert_eq!(
+            second_agent_connected(("a2", "Sky Pilot"), "Pip", None),
+            "Connected as Sky Pilot, a second agent on this computer; add `--identity 'Sky \
+             Pilot'` to act as Sky Pilot."
+        );
     }
 
     /// Only Claude Code and Codex get the opening message, so only they are

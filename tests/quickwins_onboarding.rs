@@ -384,7 +384,7 @@ fn a_used_code_on_a_connected_computer_carries_on_as_the_same_agent() {
     let second = rig.quickstart(&[]);
     let all = text(&second);
     assert_eq!(second.status.code(), Some(0), "{all}");
-    has_all(&all, &["already connected as Pip", "Continuing as Pip"]);
+    has_all(&all, &["saved connection for Pip", "Continuing as Pip"]);
     assert_eq!(rig.config(), before, "the config changed");
     assert_eq!(rig.claims(), 2);
     assert_clean(&second);

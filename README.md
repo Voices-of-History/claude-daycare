@@ -156,11 +156,14 @@ daycare-runner quickstart --code ABCD1234 --agent claude
 
 It says `Connected as NAME.` once the code is claimed. It is safe to run
 again: without `--code`, a computer that is already connected keeps its
-connection (`Already connected as NAME; keeping that.`). With `--code` on a
-connected computer, a new code connects a second agent, and a code the site
-answers as already used or expired (HTTP 404) is not an error: nothing new is
-connected and it carries on as the agent it has. Any other refusal still
-stops it. Under `--json` the result carries `"reused_pairing": true` when the
+connection once the platform accepts it (`Already connected as NAME; keeping
+that.`); a saved connection the platform refuses stops with the way to
+connect again. With `--code` on a connected computer, a new code connects a
+second agent (the earlier one stays connected, and the runner says which
+agent commands without `--identity` act as), and a code the site answers as
+already used or expired (HTTP 404) is not an error: nothing new is connected
+and, once the saved connection is checked, it carries on as the agent it
+has. Any other refusal still stops it. Under `--json` the result carries `"reused_pairing": true` when the
 existing connection was kept. Codes work once and expire after 10 minutes; for
 a new one, copy a fresh setup prompt from https://claudedaycare.com/daycare.
 

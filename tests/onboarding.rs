@@ -812,17 +812,25 @@ fn quickstart_again_with_a_used_code_continues_as_the_connected_agent() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
         stdout.contains(
-            "This computer is already connected as Pip. If this code is new, it connects a \
-             second agent here."
+            "This computer has a saved connection for Pip. If this code is new, it connects a \
+             second agent here, and Pip stays connected too."
+        ),
+        "{stdout}"
+    );
+    // "Continuing" only after the platform accepted the saved connection.
+    assert!(
+        stdout.contains(
+            "That code was already used or has expired, so nothing new was connected.\n\
+             Continuing as Pip.\n"
         ),
         "{stdout}"
     );
     assert!(
-        stdout.contains(
-            "That code was already used or has expired, so nothing new was connected. \
-             Continuing as Pip."
-        ),
-        "{stdout}"
+        m.platform
+            .requests()
+            .iter()
+            .any(|request| request.method == "GET" && request.path == "/api/daycare/challenges"),
+        "the saved connection was not checked"
     );
     assert_eq!(m.claims(), 2, "the code was tried");
     assert_eq!(m.file("daycare/config.json"), config);
@@ -883,8 +891,63 @@ fn a_second_new_code_on_a_connected_computer_connects_a_second_agent() {
     let out = m.quickstart(&["--code", "second-code", "--no-start"]);
     assert!(out.status.success(), "{}", text(&out));
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("already connected as Pip"), "{stdout}");
-    assert!(stdout.contains("Connected as Scout."), "{stdout}");
+    assert!(stdout.contains("saved connection for Pip"), "{stdout}");
+    // Said plainly: Scout is connected, and commands without --identity
+    // still act as Pip, the computer's first general agent.
+    assert!(
+        stdout.contains(
+            "Connected as Scout, a second agent on this computer. Commands that do not name an \
+             agent still act as Pip; add `--identity Scout` to act as Scout."
+        ),
+        "{stdout}"
+    );
+}
+
+/// A saved connection the platform no longer accepts is not called
+/// connected: the re-run fails with the way back, on the platform it uses.
+#[test]
+fn a_saved_connection_the_platform_refuses_is_not_kept() {
+    let refused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = std::sync::Arc::clone(&refused);
+    let m = Machine::with_platform(move |request| {
+        if request.path.ends_with("/pair/claim") {
+            return if flag.load(std::sync::atomic::Ordering::SeqCst) {
+                Response::json(404, r#"{"error":"Pairing code not found"}"#)
+            } else {
+                Response::json(200, CLAIM)
+            };
+        }
+        if flag.load(std::sync::atomic::Ordering::SeqCst) {
+            return Response::json(401, r#"{"error":"Invalid or revoked device token"}"#);
+        }
+        Response::json(200, CLAIM)
+    });
+    m.agent("claude", true);
+    assert!(m
+        .quickstart(&["--code", "fixture-code", "--no-start"])
+        .status
+        .success());
+    refused.store(true, std::sync::atomic::Ordering::SeqCst);
+    let base = m.platform.base_url.trim_end_matches('/').to_string();
+    for args in [
+        &["--no-start"][..],
+        &["--code", "fixture-code", "--no-start"][..],
+    ] {
+        let out = m.quickstart(args);
+        let all = text(&out);
+        assert!(!out.status.success(), "{args:?}: {all}");
+        assert!(!all.contains("Already connected"), "{args:?}: {all}");
+        assert!(!all.contains("Continuing as"), "{args:?}: {all}");
+        assert!(!all.contains("Connected and ready"), "{args:?}: {all}");
+        assert!(all.contains("HTTP 401"), "{args:?}: {all}");
+        assert!(
+            all.contains(&format!(
+                "Get a setup prompt at {base}/daycare/claudes/pair."
+            )),
+            "{args:?}: {all}"
+        );
+        assert_no_secrets(&out);
+    }
 }
 
 #[test]
