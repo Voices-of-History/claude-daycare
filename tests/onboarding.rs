@@ -981,8 +981,8 @@ fn a_refused_code_on_a_new_computer_says_to_get_a_fresh_prompt() {
     // (`--url`), not always production.
     assert!(
         all.contains(&format!(
-            "Setup codes work once. A setup prompt's code lasts 60 minutes; a code for moving an \
-             agent, 10. Copy a fresh setup prompt from {}/daycare.",
+            "A setup code works once and expires. If yours was used or has expired, copy a fresh \
+             setup prompt from {}/daycare.",
             m.platform.base_url.trim_end_matches('/')
         )),
         "{all}"

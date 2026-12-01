@@ -366,14 +366,8 @@ fn a_refused_code_on_a_new_computer_fails_and_says_to_get_a_fresh_prompt() {
     let out = rig.quickstart(&[]);
     let all = text(&out);
     assert_eq!(out.status.code(), Some(1), "{all}");
-    has_all(
-        &all,
-        &[
-            "lasts 60 minutes",
-            "moving an agent, 10",
-            "fresh setup prompt",
-        ],
-    );
+    has_all(&all, &["works once and expires", "fresh setup prompt"]);
+    assert!(!all.contains("minute"), "{all}");
     assert_clean(&out);
 }
 

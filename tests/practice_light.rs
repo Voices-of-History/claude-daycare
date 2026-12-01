@@ -879,23 +879,33 @@ fn full_submit_restores_both_questions_and_the_meter_for_practice() {
 
 // ---- 6. lifetime text -----------------------------------------------------
 
+/// The runner states no lifetime for a code, so its words stay true whatever
+/// lifetime the platform gives one.
 #[test]
-fn the_pairing_hint_states_60_minutes_and_never_an_owner_facing_10_minutes() {
+fn the_pairing_hint_says_a_code_expires_and_names_no_lifetime() {
     let m = Machine::new("pl-6");
     let p = MockPlatform::start(|_| Response::json(404, r#"{"error":"code not found"}"#));
     let out = m.run(&[], &["enroll", "--url", &p.base_url, "--code", "OLD"]);
     assert!(!out.status.success());
     let s = text(&out);
-    assert!(s.contains("lasts 60 minutes"), "{s}");
-    assert!(s.contains("moving an agent, 10."), "{s}");
-    assert!(!s.contains("10 minutes"), "{s}");
-    // Nothing else the runner says to an owner offers the old figure.
+    assert!(
+        s.contains(&format!(
+            "A setup code works once and expires. If yours was used or has expired, copy a \
+             fresh setup prompt from {}/daycare.",
+            p.base_url
+        )),
+        "{s}"
+    );
+    assert!(!s.contains("minute"), "{s}");
+    // Nothing else the runner says to an owner offers a figure.
     for args in [
         ["--help"].as_slice(),
         &["quickstart", "--help"],
         &["enroll", "--help"],
     ] {
         let h = m.run(&[], args);
-        assert!(!text(&h).contains("10 minutes"), "{args:?}");
+        for figure in ["10 minutes", "60 minutes"] {
+            assert!(!text(&h).contains(figure), "{figure} in {args:?}");
+        }
     }
 }

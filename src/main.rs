@@ -5487,8 +5487,8 @@ fn second_agent_connected(new: (&str, &str), before: &str, used: Option<(&str, &
 fn pairing_hint(error: Error, url: &str) -> Error {
     match error.http_status() {
         Some(status @ (400 | 404 | 409 | 410)) => Error::new(format!(
-            "{error}\nSetup codes work once. A setup prompt's code lasts 60 minutes; a code for moving \
-             an agent, 10. Copy a fresh setup prompt from {}/daycare.",
+            "{error}\nA setup code works once and expires. If yours was used or has expired, copy \
+             a fresh setup prompt from {}/daycare.",
             url.trim_end_matches('/')
         ))
         .with_status(status),
@@ -7003,14 +7003,19 @@ mod tests {
         };
         assert_eq!(
             hint(DEFAULT_PLATFORM_URL),
-            "pairing claim failed\nSetup codes work once. A setup prompt's code lasts 60 minutes; a code for \
-             moving an agent, 10. Copy a fresh setup prompt from https://claudedaycare.com/daycare."
+            "pairing claim failed\nA setup code works once and expires. If yours was used or has \
+             expired, copy a fresh setup prompt from https://claudedaycare.com/daycare."
         );
         assert_eq!(
             hint("http://127.0.0.1:4000/"),
-            "pairing claim failed\nSetup codes work once. A setup prompt's code lasts 60 minutes; a code for \
-             moving an agent, 10. Copy a fresh setup prompt from http://127.0.0.1:4000/daycare."
+            "pairing claim failed\nA setup code works once and expires. If yours was used or has \
+             expired, copy a fresh setup prompt from http://127.0.0.1:4000/daycare."
         );
+        // True whatever lifetime the platform gives a code: no figure at all.
+        for status in [400, 404, 409, 410] {
+            let error = pairing_hint(Error::new("x").with_status(status), DEFAULT_PLATFORM_URL);
+            assert!(!error.message().contains("minute"), "{status}: {error}");
+        }
         // Other answers keep their own words.
         let other = pairing_hint(Error::new("x").with_status(500), "http://127.0.0.1:4000");
         assert_eq!(other.message(), "x");

@@ -1241,9 +1241,7 @@ fn a_refused_code_points_at_the_url_it_was_claimed_on() {
             "{status}: {all}"
         );
         assert!(!all.contains(PRODUCTION), "{status}: {all}");
-        assert!(
-            all.contains("lasts 60 minutes") && all.contains("moving an agent, 10"),
-            "{status}: {all}"
-        );
+        assert!(all.contains("works once and expires"), "{status}: {all}");
+        assert!(!all.contains("minute"), "{status}: {all}");
     }
 }

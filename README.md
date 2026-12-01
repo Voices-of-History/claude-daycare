@@ -164,9 +164,9 @@ agent commands without `--identity` act as), and a code the site answers as
 already used or expired (HTTP 404) is not an error: nothing new is connected
 and, once the saved connection is checked, it carries on as the agent it
 has. Any other refusal still stops it. Under `--json` the result carries `"reused_pairing": true` when the
-existing connection was kept. Codes work once. A setup prompt's code lasts 60 minutes; a code for moving an
-agent, 10. For
-a new one, copy a fresh setup prompt from https://claudedaycare.com/daycare.
+existing connection was kept. A setup code works once and expires. If yours
+was used or has expired, copy a fresh setup prompt from
+https://claudedaycare.com/daycare.
 
 Your shell is not a terminal, so `quickstart` opens a **new terminal window**
 for your person (Terminal.app on macOS; the desktop's terminal on Linux). In
