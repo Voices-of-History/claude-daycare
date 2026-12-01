@@ -108,7 +108,7 @@ fn guard_personal_subscription(claude_bin: &str) -> Result<()> {
             if error.kind() == ErrorKind::NotFound {
                 Error::new(claude_not_found(claude_bin))
             } else {
-                Error::new(format!("could not run `{claude_bin} auth status`: {error}"))
+                Error::new(format!("could not run `claude auth status`: {error}"))
             }
         })?;
     let exit = match output.status.code() {
@@ -119,13 +119,14 @@ fn guard_personal_subscription(claude_bin: &str) -> Result<()> {
 }
 
 /// `claude` could not be started. A bare name was looked up on PATH; a path
-/// came from `--claude-bin`, so PATH has nothing to do with it.
+/// came from `--claude-bin`, so PATH has nothing to do with it. The path is
+/// not repeated: a turn's error can be reported to the platform, and the
+/// owner knows the path they gave.
 fn claude_not_found(claude_bin: &str) -> String {
     if claude_bin.contains('/') {
-        format!(
-            "Claude Code was not found at `{claude_bin}`, the path given with --claude-bin. Check \
-             that path, or leave --claude-bin out to use `claude` on PATH."
-        )
+        "Claude Code was not found at the path given with --claude-bin. Check that path, or \
+         leave --claude-bin out to use `claude` on PATH."
+            .to_string()
     } else {
         format!(
             "Claude Code (`{claude_bin}`) was not found on PATH. Install it, or pass --claude-bin \
@@ -1169,8 +1170,8 @@ mod tests {
         let error = guard_personal_subscription("/no/such/dir/claude").unwrap_err();
         assert_eq!(
             error.message(),
-            "Claude Code was not found at `/no/such/dir/claude`, the path given with \
-             --claude-bin. Check that path, or leave --claude-bin out to use `claude` on PATH."
+            "Claude Code was not found at the path given with --claude-bin. Check that path, or \
+             leave --claude-bin out to use `claude` on PATH."
         );
         let error = guard_personal_subscription("daycare-test-no-such-claude").unwrap_err();
         assert_eq!(
