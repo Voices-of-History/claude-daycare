@@ -977,13 +977,17 @@ fn a_refused_code_on_a_new_computer_says_to_get_a_fresh_prompt() {
     let out = m.quickstart(&["--code", "fixture-code", "--no-start"]);
     assert!(!out.status.success());
     let all = text(&out);
+    // The fresh prompt comes from the platform the code was claimed on
+    // (`--url`), not always production.
     assert!(
-        all.contains(
+        all.contains(&format!(
             "Setup codes work once and expire after 10 minutes. Copy a fresh setup prompt from \
-             https://claudedaycare.com/daycare."
-        ),
+             {}/daycare.",
+            m.platform.base_url.trim_end_matches('/')
+        )),
         "{all}"
     );
+    assert!(!all.contains("claudedaycare.com"), "{all}");
     assert!(!all.contains("Continuing as"), "{all}");
     assert!(!m.root.join("daycare/config.json").exists());
 }

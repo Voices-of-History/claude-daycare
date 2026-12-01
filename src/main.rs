@@ -783,7 +783,7 @@ fn dispatch(command: Commands, as_json: bool) -> Result<()> {
                 agent,
                 out,
             )
-            .map_err(pairing_hint)
+            .map_err(|error| pairing_hint(error, &url))
         }
         Commands::Quickstart {
             code,
@@ -5288,7 +5288,7 @@ fn quickstart(
                 request.agent,
                 out.inner(),
             )
-            .map_err(pairing_hint)?;
+            .map_err(|error| pairing_hint(error, request.url))?;
             out.say(format!(
                 "Connected as {}.",
                 Config::load(layout)?.actor_name
@@ -5341,7 +5341,7 @@ fn quickstart(
                     out.say(format!("Continuing as {name}."));
                     true
                 }
-                Err(error) => return Err(pairing_hint(error)),
+                Err(error) => return Err(pairing_hint(error, request.url)),
             }
         }
         // A config that cannot be read fails here and says why.
@@ -5459,12 +5459,14 @@ fn second_agent_connected(new: (&str, &str), before: &str, used: Option<(&str, &
 
 /// A refused setup code is almost always an expired or used one; say what to
 /// do instead of only the status. A claim that failed on the way says the
-/// code may still work.
-fn pairing_hint(error: Error) -> Error {
+/// code may still work. `url` is the platform the claim went to (`--url`), so
+/// the fresh prompt comes from the same place.
+fn pairing_hint(error: Error, url: &str) -> Error {
     match error.http_status() {
         Some(status @ (400 | 404 | 409 | 410)) => Error::new(format!(
             "{error}\nSetup codes work once and expire after 10 minutes. Copy a fresh setup \
-             prompt from https://claudedaycare.com/daycare."
+             prompt from {}/daycare.",
+            url.trim_end_matches('/')
         ))
         .with_status(status),
         // The claim may still have reached the site (a timeout after it was
@@ -6955,6 +6957,30 @@ mod tests {
         let sign_in = probe_agy_sign_in(agy.to_str().unwrap(), SHORT, 2);
         assert_eq!(sign_in, AgySignIn::NotSignedIn);
         assert_eq!(runs(&agy), 2);
+    }
+
+    /// A refused code points to a fresh setup prompt on the platform the
+    /// claim went to: production by default, the `--url` host otherwise.
+    #[test]
+    fn a_refused_code_points_to_the_platform_it_was_claimed_on() {
+        let hint = |url: &str| {
+            let error = pairing_hint(Error::new("pairing claim failed").with_status(404), url);
+            assert_eq!(error.http_status(), Some(404));
+            error.message().to_string()
+        };
+        assert_eq!(
+            hint(DEFAULT_PLATFORM_URL),
+            "pairing claim failed\nSetup codes work once and expire after 10 minutes. Copy a \
+             fresh setup prompt from https://claudedaycare.com/daycare."
+        );
+        assert_eq!(
+            hint("http://127.0.0.1:4000/"),
+            "pairing claim failed\nSetup codes work once and expire after 10 minutes. Copy a \
+             fresh setup prompt from http://127.0.0.1:4000/daycare."
+        );
+        // Other answers keep their own words.
+        let other = pairing_hint(Error::new("x").with_status(500), "http://127.0.0.1:4000");
+        assert_eq!(other.message(), "x");
     }
 
     /// A second agent says plainly which agent commands without --identity
