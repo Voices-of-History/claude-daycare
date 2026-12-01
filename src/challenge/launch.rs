@@ -456,10 +456,10 @@ pub fn run_session(run: SessionRun<'_>, out: Out) -> Result<()> {
 
 /// What to answer when Claude Code asks whether to trust the challenge folder.
 /// Its own prompt highlights "No, exit", and that answer ends the session
-/// before the work starts. Used by this banner and by `quickstart`'s window
-/// steps. The site prints the same sentence, byte for byte
-/// (`CLAUDE_TRUST_STEP` in the platform's `src/app/daycare/agentSetup.ts`);
-/// change both together.
+/// before the work starts. Used by this banner, `--print`'s notes and
+/// `quickstart`'s window steps. The site's setup prompt prints the same
+/// sentence, byte for byte (`CLAUDE_TRUST_STEP` on the platform); change both
+/// together.
 pub const CLAUDE_TRUST_STEP: &str = "If Claude Code asks whether you trust this folder, choose \
      \"Yes, I trust this folder\" (the highlighted \"No, exit\" ends the session).";
 
@@ -651,10 +651,10 @@ mod tests {
         );
     }
 
-    /// The trust sentence, as one literal. The site prints the same bytes
-    /// (`CLAUDE_TRUST_STEP` in the platform's `src/app/daycare/agentSetup.ts`,
-    /// pinned by its own test there); nothing can compare across the two
-    /// repos, so each holds the literal. Straight quotes, so both match.
+    /// The trust sentence, as one literal. The site's setup prompt prints
+    /// the same bytes (`CLAUDE_TRUST_STEP` on the platform, pinned by its own
+    /// test there); nothing can compare across the two repos, so each holds
+    /// the literal. Straight quotes, so both match.
     #[test]
     fn the_claude_trust_step_is_the_sentence_the_site_prints() {
         assert_eq!(
