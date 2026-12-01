@@ -142,8 +142,9 @@ pub const WINDOW_ENV: &str = "DAYCARE_CHALLENGE_WINDOW";
 /// agent session ends cleanly, go straight to `challenge submit`, which shows
 /// every file and waits for the person's typed yes. If either step fails, the
 /// window says what to run next instead of leaving the person at a prompt.
-/// The window then stays open on a shell so the person can read what
-/// happened.
+/// A failed submit names only the submit command: a new `challenge start`
+/// would open a new attempt and leave the finished work behind. The window
+/// then stays open on a shell so the person can read what happened.
 pub fn challenge_script(start_argv: &[String], submit_argv: &[String]) -> String {
     let join = |argv: &[String]| {
         argv.iter()
@@ -152,10 +153,12 @@ pub fn challenge_script(start_argv: &[String], submit_argv: &[String]) -> String
             .join(" ")
     };
     format!(
-        "{WINDOW_ENV}=1 {start} && {submit}; s=$?; echo; if [ \"$s\" -ne 0 ]; then echo 'That did \
-         not finish. Read the message above, then run this again:'; printf '  %s\\n' {start_shown}; \
-         echo 'If your agent already finished, send its files with:'; printf '  %s\\n' \
-         {submit_shown}; else echo 'You can close this window.'; fi; exec \"${{SHELL:-/bin/sh}}\"",
+        "{WINDOW_ENV}=1 {start}; s=$?; if [ \"$s\" -eq 0 ]; then {submit}; s=$?; echo; if [ \"$s\" \
+         -eq 0 ]; then echo 'You can close this window.'; else echo 'That did not finish. Read the \
+         message above, then send the files with:'; printf '  %s\\n' {submit_shown}; fi; else \
+         echo; echo 'That did not finish. Read the message above, then run this again:'; printf \
+         '  %s\\n' {start_shown}; echo 'If your agent already finished, send its files with:'; \
+         printf '  %s\\n' {submit_shown}; fi; exec \"${{SHELL:-/bin/sh}}\"",
         start = join(start_argv),
         submit = join(submit_argv),
         start_shown = shell_quote(&display_join(start_argv)),
@@ -218,14 +221,18 @@ mod tests {
                 "abc-123".into(),
             ],
         );
-        let (start, rest) = script.split_once(" && ").unwrap();
+        let (start, rest) = script.split_once("; s=$?; ").unwrap();
         assert!(
             start.starts_with("DAYCARE_CHALLENGE_WINDOW=1 '/home/me/"),
             "{start}"
         );
         assert!(start.ends_with("'challenge' 'start' 'abc-123'"), "{start}");
+        // Submit runs only in the branch where the start exited 0.
         assert!(
-            rest.contains("'challenge' 'submit' 'abc-123'; s=$?;"),
+            rest.starts_with(
+                "if [ \"$s\" -eq 0 ]; then '/home/me/.local/bin/daycare-runner' 'challenge' \
+                 'submit' 'abc-123'; s=$?;"
+            ),
             "{rest}"
         );
         assert!(rest.ends_with("exec \"${SHELL:-/bin/sh}\""), "{rest}");
@@ -244,7 +251,7 @@ mod tests {
         let script = challenge_script(&start, &submit);
         assert_eq!(
             script,
-            r#"DAYCARE_CHALLENGE_WINDOW=1 '/a b/daycare-runner' 'challenge' 'start' 'it'"'"'s' && '/a b/daycare-runner' 'challenge' 'submit' 'it'"'"'s'; s=$?; echo; if [ "$s" -ne 0 ]; then echo 'That did not finish. Read the message above, then run this again:'; printf '  %s\n' ''"'"'/a b/daycare-runner'"'"' challenge start '"'"'it'"'"'"'"'"'"'"'"'s'"'"''; echo 'If your agent already finished, send its files with:'; printf '  %s\n' ''"'"'/a b/daycare-runner'"'"' challenge submit '"'"'it'"'"'"'"'"'"'"'"'s'"'"''; else echo 'You can close this window.'; fi; exec "${SHELL:-/bin/sh}""#
+            r#"DAYCARE_CHALLENGE_WINDOW=1 '/a b/daycare-runner' 'challenge' 'start' 'it'"'"'s'; s=$?; if [ "$s" -eq 0 ]; then '/a b/daycare-runner' 'challenge' 'submit' 'it'"'"'s'; s=$?; echo; if [ "$s" -eq 0 ]; then echo 'You can close this window.'; else echo 'That did not finish. Read the message above, then send the files with:'; printf '  %s\n' ''"'"'/a b/daycare-runner'"'"' challenge submit '"'"'it'"'"'"'"'"'"'"'"'s'"'"''; fi; else echo; echo 'That did not finish. Read the message above, then run this again:'; printf '  %s\n' ''"'"'/a b/daycare-runner'"'"' challenge start '"'"'it'"'"'"'"'"'"'"'"'s'"'"''; echo 'If your agent already finished, send its files with:'; printf '  %s\n' ''"'"'/a b/daycare-runner'"'"' challenge submit '"'"'it'"'"'"'"'"'"'"'"'s'"'"''; fi; exec "${SHELL:-/bin/sh}""#
         );
         assert_eq!(
             display_join(&start),
@@ -312,11 +319,20 @@ mod tests {
             "{screen}"
         );
 
-        // A submit that fails (no typed yes) gets the same next steps.
+        // A submit that fails (no typed yes, a refusal) names only the
+        // submit: a new start would open a new attempt and lose the work.
         let submit_bad = fake("submit-bad", 1);
         let screen = run(&start_ok, &submit_bad);
-        assert!(screen.contains("submit-bad ran"), "{screen}");
-        assert!(screen.contains("send its files with:"), "{screen}");
+        assert_eq!(
+            screen,
+            format!(
+                "start-ok ran window=1 args=it's\nsubmit-bad ran window= args=it's\n\nThat did \
+                 not finish. Read the message above, then send the files with:\n  {submit_bad} \
+                 'it'\"'\"'s'\n"
+            )
+        );
+        assert!(!screen.contains("run this again"), "{screen}");
+        assert!(!screen.contains(&format!("  {start_ok} ")), "{screen}");
         std::fs::remove_dir_all(dir).ok();
     }
 
