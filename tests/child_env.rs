@@ -24,6 +24,8 @@ fn the_child_never_inherits_api_credentials_or_the_parent_session() {
     std::env::set_var("CLAUDE_CODE_SESSION_ID", "parent-session-id");
     std::env::set_var("CLAUDE_CODE_MESSAGING_SOCKET", "/parent/inbox.sock");
     std::env::set_var("CLAUDE_CODE_MESSAGING_TOKEN", "parent-inbox-token");
+    // A parent started with --bare: bare mode never reads OAuth.
+    std::env::set_var("CLAUDE_CODE_SIMPLE", "1");
     std::env::set_var("DAYCARE_DEVICE_TOKEN", "stale-parent-token");
     std::env::set_var("DAYCARE_KEEP_ME", "inherited");
 
@@ -70,6 +72,7 @@ fn the_child_never_inherits_api_credentials_or_the_parent_session() {
         "CLAUDE_CODE_SESSION_ID",
         "CLAUDE_CODE_MESSAGING_SOCKET",
         "CLAUDE_CODE_MESSAGING_TOKEN",
+        "CLAUDE_CODE_SIMPLE",
     ] {
         assert!(!env.contains_key(name), "{name} reached the turn");
     }

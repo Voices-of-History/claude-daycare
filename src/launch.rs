@@ -95,6 +95,9 @@ pub const MCP_SETTLE: Duration = Duration::from_secs(8);
 /// - `CLAUDE_PID`: the parent's process id.
 /// - `CLAUDE_CODE_CHILD_NOTES_DIR`: the parent's notes folder.
 ///
+/// `CLAUDE_CODE_SIMPLE` goes too: `--bare` sets it to 1, and bare mode never
+/// reads OAuth or the keychain, so a child on a subscription could not sign in.
+///
 /// `CLAUDE_CODE_HOST_SESSION_ID` and `CLAUDE_CODE_CHILD_NOTES_DIR` are not in
 /// Claude Code's documented variables; they are here by name. The owner's own
 /// settings stay: `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_OAUTH_TOKEN`,
@@ -114,6 +117,7 @@ pub const STRIPPED_CHILD_ENV: &[&str] = &[
     "CLAUDE_CODE_MESSAGING_TOKEN",
     "CLAUDE_PID",
     "CLAUDE_CODE_CHILD_NOTES_DIR",
+    "CLAUDE_CODE_SIMPLE",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -766,6 +770,8 @@ mod tests {
             "CLAUDE_CODE_MESSAGING_TOKEN",
             "CLAUDE_PID",
             "CLAUDE_CODE_CHILD_NOTES_DIR",
+            // Bare mode: no OAuth, so no subscription sign-in.
+            "CLAUDE_CODE_SIMPLE",
         ] {
             assert!(STRIPPED_CHILD_ENV.contains(&name), "{name} is inherited");
         }
