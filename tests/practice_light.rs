@@ -572,8 +572,8 @@ fn full_on_start_with_codex_reads_usage_for_practice() {
     assert!(m.readings().1 > 0, "the app-server was not asked");
 }
 
-/// The two commands a `--new-window` start would run, from `--json`'s script.
-fn window_script(m: &Machine, extra: &[&str]) -> String {
+/// The command a `--new-window` start gives its window, from `--json`.
+fn window_command(m: &Machine, extra: &[&str]) -> String {
     let mut args = vec![
         "challenge",
         "start",
@@ -590,29 +590,64 @@ fn window_script(m: &Machine, extra: &[&str]) -> String {
     v["command"].as_str().unwrap().to_string()
 }
 
+/// Run a window's command the way the window would, on a PATH with no
+/// `claude` (so its start fails and it names both commands). With no
+/// terminal on stdin it starts no shell and exits 1.
+fn run_window(m: &Machine, command: &str) -> String {
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(command)
+        .env_clear()
+        .env("DAYCARE_HOME", m.root.join("daycare-state"))
+        .env("DAYCARE_TOKEN_FILE", m.root.join("tokens.json"))
+        .env("DAYCARE_SKIP_CLAUDE_PREFLIGHT", "1")
+        .env("DAYCARE_CHALLENGE_ROOT", m.home.join("daycare/challenges"))
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &m.home)
+        .env("SHELL", "/usr/bin/true")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    text(&out)
+}
+
 #[test]
 fn new_window_passes_full_through_only_when_asked() {
     let (m, _p, _) = ready(BY_CLOSE, "pl-4-window");
-    let plain = window_script(&m, &[]);
+    let plain = window_command(&m, &[]);
     assert!(!plain.contains("--full"), "{plain}");
     assert!(
-        plain.contains("challenge' 'start'") || plain.contains("challenge start"),
+        plain.ends_with("' 'challenge' 'window' 'c-1' '--agent' 'claude'"),
         "{plain}"
     );
-    let full = window_script(&m, &["--full"]);
-    // Every runner command the window holds (the two it runs and the ones it
-    // suggests after a failure) carries it.
-    let commands: Vec<&str> = full
-        .split(';')
-        .filter(|c| c.contains("challenge") && (c.contains("start") || c.contains("submit")))
+    let full = window_command(&m, &["--full"]);
+    assert!(
+        full.ends_with("' 'challenge' 'window' 'c-1' '--agent' 'claude' '--full'"),
+        "{full}"
+    );
+    // Every runner command the window runs or suggests carries it: the
+    // start fails here, so the window names both.
+    let ran = run_window(&m, &full);
+    let after = ran
+        .split("That did not finish")
+        .nth(1)
+        .unwrap_or_else(|| panic!("the window did not report a failure:\n{ran}"));
+    let commands: Vec<&str> = after
+        .lines()
+        .filter(|line| line.contains(" challenge "))
         .collect();
-    assert!(commands.len() >= 2, "{full}");
-    for c in &commands {
-        assert!(c.contains("--full"), "{c} in {full}");
-    }
-    let first_start = full.find("'start'").expect("a start command");
-    let first_submit = full.find("'submit'").expect("a submit command");
-    assert!(first_start < first_submit, "{full}");
+    assert_eq!(commands.len(), 2, "{after}");
+    assert!(
+        commands[0].ends_with(" challenge start c-1 --agent claude --full"),
+        "{after}"
+    );
+    assert!(
+        commands[1].ends_with(" challenge submit c-1 --full"),
+        "{after}"
+    );
+    let ran = run_window(&m, &plain);
+    assert!(!ran.contains("--full"), "{ran}");
 }
 
 #[test]
@@ -670,12 +705,9 @@ fn quickstart_has_no_full_and_its_window_never_carries_it() {
         .unwrap();
     assert!(out.status.success(), "{}", text(&out));
     let v: Value = serde_json::from_str(stdout(&out).trim()).unwrap();
-    let script = v["command"].as_str().unwrap();
-    assert!(
-        script.contains("start") && script.contains("submit"),
-        "{script}"
-    );
-    assert!(!script.contains("--full"), "{script}");
+    let command = v["command"].as_str().unwrap();
+    assert!(command.contains(" 'challenge' 'window' "), "{command}");
+    assert!(!command.contains("--full"), "{command}");
 }
 
 /// The numbered steps printed before the window opens (here: where it could

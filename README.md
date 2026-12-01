@@ -327,6 +327,7 @@ daycare-runner memory setup --check [--json]     # what changed since you approv
 daycare-runner challenge list|show <id> [--json]  # a practice challenge shows as always open
 daycare-runner challenge start <id> [--agent claude|codex] [--json]           # set up the folder, start your agent in it, here
 daycare-runner challenge start <id> --new-window [--agent claude|codex]       # same, in a new terminal window, then submit there
+daycare-runner challenge window <id> [--agent claude|codex] [--full]          # what that window runs: start, then submit if it finished, then your shell
 daycare-runner challenge start <id> --print [--agent claude|codex] [--json]   # set up the folder, print the command instead
 daycare-runner challenge start <id> --agent codex --separate-codex-home       # Codex with a home that holds only what you approved
 daycare-runner challenge start <id> --agent opencode --model provider/model [--print]   # OpenCode, on your own provider API key

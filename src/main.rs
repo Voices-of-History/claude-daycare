@@ -435,6 +435,36 @@ enum ChallengeAction {
         #[command(flatten)]
         which: Which,
     },
+    /// Run a challenge start, then its submit, in this terminal: what the
+    /// window `challenge start --new-window` and `quickstart` open runs.
+    ///
+    /// Runs `challenge start <id>` with the options given here. Only if that
+    /// finishes cleanly does it run `challenge submit <id>` (with --full when
+    /// given), which lists every file and waits for your typed yes. If either
+    /// step does not finish, it says what to run next. Then it hands this
+    /// terminal to your shell ($SHELL), so the window stays open. Without a
+    /// terminal on stdin it starts no shell: it exits 0 when both steps
+    /// finished and 1 when either did not.
+    #[command(hide = true)]
+    Window {
+        /// The challenge id, as `challenge start` takes it.
+        id: String,
+        /// Client to work in: claude, codex or opencode. Defaults to this
+        /// machine's choice.
+        #[arg(long, value_parser = AgentKind::parse)]
+        agent: Option<AgentKind>,
+        /// OpenCode only: the provider/model, passed to `challenge start`.
+        #[arg(long, value_name = "PROVIDER/MODEL")]
+        model: Option<String>,
+        /// Codex only: passed to `challenge start`.
+        #[arg(long)]
+        separate_codex_home: bool,
+        /// Passed to both `challenge start` and `challenge submit`.
+        #[arg(long)]
+        full: bool,
+        #[command(flatten)]
+        which: Which,
+    },
     /// Send output/ as your entry, after you have seen exactly what goes.
     ///
     /// Run it in your own terminal, inside the challenge folder or with the
@@ -585,6 +615,9 @@ fn refused_inside_challenge(command: &Commands) -> Option<&'static str> {
         Commands::Challenge {
             action: ChallengeAction::Submit { .. },
         } => Some("challenge submit"),
+        Commands::Challenge {
+            action: ChallengeAction::Window { .. },
+        } => Some("challenge window"),
         _ => None,
     }
 }
@@ -779,6 +812,35 @@ fn update_command(layout: &Layout, url: Option<String>, out: Out) -> Result<()> 
 }
 
 fn dispatch(command: Commands, as_json: bool) -> Result<()> {
+    // A challenge window runs its two steps and then hands the window to a
+    // shell whatever else is wrong here: it reads nothing of its own, and
+    // the start it runs reports any problem itself.
+    let command = match command {
+        Commands::Challenge {
+            action:
+                ChallengeAction::Window {
+                    id,
+                    agent,
+                    model,
+                    separate_codex_home,
+                    full,
+                    which,
+                },
+        } => {
+            return challenge_window(
+                &WindowRun {
+                    id: &id,
+                    agent,
+                    model: model.as_deref(),
+                    separate_codex_home,
+                    full,
+                    which: &which,
+                },
+                as_json,
+            )
+        }
+        command => command,
+    };
     let layout = Layout::discover()?;
     let out = Out {
         json: as_json,
@@ -5104,6 +5166,9 @@ fn challenge_command(
         ChallengeAction::Submit { id, full, which } => {
             challenge_submit(layout, store, id.as_deref(), full, &which, out)
         }
+        ChallengeAction::Window { .. } => {
+            unreachable!("`dispatch` runs `challenge window` before it needs a layout")
+        }
     }
 }
 
@@ -5127,36 +5192,74 @@ struct ChallengeWindow<'a> {
 }
 
 impl ChallengeWindow<'_> {
-    /// argv for `challenge start` and `challenge submit` in the new window.
-    /// The window runs this same binary, by absolute path, so a PATH that
-    /// does not hold `~/.local/bin` yet still finds it.
-    fn argv(&self, exe: &str) -> (Vec<String>, Vec<String>) {
-        let mut identity = Vec::new();
-        if let Some(id) = &self.which.identity_id {
-            identity.extend(["--identity-id".to_string(), id.clone()]);
-        } else if let Some(name) = &self.which.identity {
-            identity.extend(["--identity".to_string(), name.clone()]);
-        } else if self.which.general {
-            identity.push("--general".to_string());
+    /// What the window runs.
+    fn run(&self) -> WindowRun<'_> {
+        WindowRun {
+            id: self.id,
+            agent: Some(self.agent),
+            model: self.model,
+            separate_codex_home: self.separate_codex_home,
+            full: self.full,
+            which: self.which,
         }
+    }
+}
+
+/// `challenge window`: the start and the submit a challenge window runs.
+struct WindowRun<'a> {
+    id: &'a str,
+    agent: Option<AgentKind>,
+    model: Option<&'a str>,
+    separate_codex_home: bool,
+    /// `--full`: both commands carry it.
+    full: bool,
+    which: &'a Which,
+}
+
+impl WindowRun<'_> {
+    fn identity(&self) -> Vec<String> {
+        if let Some(id) = &self.which.identity_id {
+            vec!["--identity-id".to_string(), id.clone()]
+        } else if let Some(name) = &self.which.identity {
+            vec!["--identity".to_string(), name.clone()]
+        } else if self.which.general {
+            vec!["--general".to_string()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The options after the id, as `challenge start` and `challenge window`
+    /// both take them.
+    fn start_options(&self) -> Vec<String> {
+        let mut options = Vec::new();
+        if let Some(agent) = self.agent {
+            options.extend(["--agent".to_string(), agent.to_string()]);
+        }
+        if let Some(model) = self.model {
+            options.extend(["--model".to_string(), model.to_string()]);
+        }
+        if self.separate_codex_home {
+            options.push("--separate-codex-home".into());
+        }
+        if self.full {
+            options.push("--full".into());
+        }
+        options.extend(self.identity());
+        options
+    }
+
+    /// argv for `challenge start` and `challenge submit` in the window. Both
+    /// run this same binary, by absolute path, so a PATH that does not hold
+    /// `~/.local/bin` yet still finds it.
+    fn argv(&self, exe: &str) -> (Vec<String>, Vec<String>) {
         let mut start: Vec<String> = vec![
             exe.into(),
             "challenge".into(),
             "start".into(),
             self.id.into(),
-            "--agent".into(),
-            self.agent.to_string(),
         ];
-        if let Some(model) = self.model {
-            start.extend(["--model".to_string(), model.to_string()]);
-        }
-        if self.separate_codex_home {
-            start.push("--separate-codex-home".into());
-        }
-        if self.full {
-            start.push("--full".into());
-        }
-        start.extend(identity.iter().cloned());
+        start.extend(self.start_options());
         let mut submit: Vec<String> = vec![
             exe.into(),
             "challenge".into(),
@@ -5166,25 +5269,68 @@ impl ChallengeWindow<'_> {
         if self.full {
             submit.push("--full".into());
         }
-        submit.extend(identity);
+        submit.extend(self.identity());
         (start, submit)
+    }
+
+    /// argv for the `challenge window` the new window is given.
+    fn window_argv(&self, exe: &str) -> Vec<String> {
+        let mut argv: Vec<String> = vec![
+            exe.into(),
+            "challenge".into(),
+            "window".into(),
+            self.id.into(),
+        ];
+        argv.extend(self.start_options());
+        argv
+    }
+}
+
+/// This program's own path, so a window finds it whatever its PATH; the
+/// bare name only when that path names nothing any more.
+fn this_program() -> String {
+    daycare_runner::hints::running_program()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|| daycare_runner::hints::NAME.to_string())
+}
+
+/// `challenge window`: run the window's steps here, then become the owner's
+/// shell, or, with no terminal on stdin, exit 0 or 1 (`after_steps`).
+/// Returns only on an error.
+fn challenge_window(run: &WindowRun<'_>, as_json: bool) -> Result<()> {
+    use daycare_runner::new_window::{self, AfterSteps};
+    use std::io::Write;
+    if as_json {
+        return Err(Error::new(
+            "`challenge window` runs in a terminal window and has no --json",
+        ));
+    }
+    let (start, submit) = run.argv(&this_program());
+    let mut stdout = std::io::stdout();
+    let finished =
+        new_window::challenge_steps(&start, &submit, &mut stdout, &mut new_window::run_step)
+            .unwrap_or_else(|error| {
+                eprintln!("{error}");
+                false
+            });
+    match new_window::after_steps(finished, new_window::stdin_is_terminal()) {
+        AfterSteps::Shell => Err(new_window::exec_shell()),
+        AfterSteps::Exit(code) => {
+            let _ = stdout.flush();
+            std::process::exit(code)
+        }
     }
 }
 
 /// `challenge start --new-window`: hand the start to a real terminal.
 fn open_challenge_window(window: &ChallengeWindow<'_>, out: Out) -> Result<()> {
-    // The program's own path, so the window finds it whatever its PATH; the
-    // bare name only when that path names nothing any more.
-    let exe = daycare_runner::hints::running_program()
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_else(|| daycare_runner::hints::NAME.to_string());
-    let (start, submit) = window.argv(&exe);
-    let script = daycare_runner::new_window::challenge_script(&start, &submit);
+    let argv = window.run().window_argv(&this_program());
+    let command = daycare_runner::new_window::command_line(&argv);
     // A window that cannot be opened (Terminal automation refused, no
     // launcher) falls back to the paste line, as on WSL or with no display,
     // instead of failing the start: the setup prompt tells the agent to pass
     // that line on.
-    let opened = match daycare_runner::new_window::open(&script) {
+    let opened = match daycare_runner::new_window::open(&argv) {
         Ok(opened) => opened,
         Err(error) => {
             eprintln!("{error}");
@@ -5196,7 +5342,7 @@ fn open_challenge_window(window: &ChallengeWindow<'_>, out: Out) -> Result<()> {
         "challenge_id": window.id,
         "agent": window.agent,
         "opened_in": opened,
-        "command": script,
+        "command": command,
     });
     if let Some(reused) = window.reused_pairing {
         result["reused_pairing"] = json!(reused);
@@ -5218,7 +5364,7 @@ fn open_challenge_window(window: &ChallengeWindow<'_>, out: Out) -> Result<()> {
             None => {
                 println!("No new window could be opened here. Paste this into a terminal:");
                 println!();
-                println!("  {script}");
+                println!("  {command}");
                 println!();
                 println!("{}", steps.lead);
             }
@@ -7077,10 +7223,10 @@ mod tests {
     #[test]
     fn the_window_commands_carry_full_only_when_asked() {
         let which = Which::default();
-        let (start, submit) = window(false, &which).argv("/x/daycare-runner");
+        let (start, submit) = window(false, &which).run().argv("/x/daycare-runner");
         assert!(!start.contains(&"--full".to_string()), "{start:?}");
         assert!(!submit.contains(&"--full".to_string()), "{submit:?}");
-        let (start, submit) = window(true, &which).argv("/x/daycare-runner");
+        let (start, submit) = window(true, &which).run().argv("/x/daycare-runner");
         assert_eq!(start.iter().filter(|a| *a == "--full").count(), 1);
         assert_eq!(submit.iter().filter(|a| *a == "--full").count(), 1);
         assert_eq!(
@@ -7092,6 +7238,138 @@ mod tests {
                 "practice",
                 "--full"
             ]
+        );
+    }
+
+    /// The longest window a path can open: a 60-character home folder, a
+    /// UUID challenge id, and every option the window can carry.
+    fn longest_window_argv() -> Vec<String> {
+        let home = format!("/Users/{}", "h".repeat(60 - "/Users/".len()));
+        assert_eq!(home.len(), 60);
+        let exe = format!("{home}/.local/bin/daycare-runner");
+        let which = Which {
+            identity_id: Some("5f0c2a8e-7b1d-4e3f-9a6c-0d1e2f3a4b5c".into()),
+            identity: None,
+            general: false,
+        };
+        WindowRun {
+            id: "0b6c1f7e-3d2a-4c4e-9f1a-2b3c4d5e6f70",
+            agent: Some(AgentKind::Codex),
+            model: Some("openrouter/anthropic/claude-sonnet-4.5"),
+            separate_codex_home: true,
+            full: true,
+            which: &which,
+        }
+        .window_argv(&exe)
+    }
+
+    /// Terminal types the window's command into a line macOS cuts at 1,024
+    /// bytes. The worst case stays far under that, with room to grow: the
+    /// typed line, the whole `osascript` argument, and each Linux launcher's
+    /// command.
+    #[test]
+    fn the_window_command_fits_what_a_terminal_can_type() {
+        use daycare_runner::new_window::{
+            applescript_args, command_line, linux_candidates, TYPED_LINE_LIMIT,
+        };
+        const GUARD: usize = 900;
+        let argv = longest_window_argv();
+        let line = command_line(&argv);
+        assert!(line.len() <= GUARD, "{} bytes: {line}", line.len());
+        assert!(line.len() <= TYPED_LINE_LIMIT);
+        for arg in applescript_args(&line) {
+            assert!(arg.len() <= GUARD, "{} bytes: {arg}", arg.len());
+        }
+        for (launcher, args) in linux_candidates(&argv) {
+            let joined = args.join(" ");
+            assert!(joined.len() <= GUARD, "{launcher}: {} bytes", joined.len());
+        }
+        // `--agent codex --full` and everything else reached the line, and
+        // every word of it is quoted.
+        for word in [
+            "'--agent' 'codex'",
+            "'--model' 'openrouter/anthropic/claude-sonnet-4.5'",
+            "'--separate-codex-home'",
+            "'--full'",
+            "'--identity-id' '5f0c2a8e-7b1d-4e3f-9a6c-0d1e2f3a4b5c'",
+        ] {
+            assert!(line.contains(word), "{word} missing: {line}");
+        }
+        let quoted: Vec<String> = argv
+            .iter()
+            .map(|word| daycare_runner::paths::shell_quote(word))
+            .collect();
+        assert_eq!(line, quoted.join(" "));
+    }
+
+    /// The window is given exactly the options its start runs with, and the
+    /// window command parses back to them.
+    #[test]
+    fn challenge_window_parses_back_to_the_start_it_runs() {
+        let argv = longest_window_argv();
+        let parsed = Cli::try_parse_from(&argv).unwrap();
+        let Commands::Challenge {
+            action:
+                ChallengeAction::Window {
+                    id,
+                    agent,
+                    model,
+                    separate_codex_home,
+                    full,
+                    which,
+                },
+        } = parsed.command
+        else {
+            panic!("not a window: {argv:?}");
+        };
+        let run = WindowRun {
+            id: &id,
+            agent,
+            model: model.as_deref(),
+            separate_codex_home,
+            full,
+            which: &which,
+        };
+        assert_eq!(run.window_argv(&argv[0]), argv);
+        let (start, submit) = run.argv(&argv[0]);
+        assert_eq!(start[1..4], ["challenge", "start", id.as_str()]);
+        assert_eq!(start[4..], argv[4..]);
+        assert_eq!(
+            submit[1..],
+            [
+                "challenge",
+                "submit",
+                id.as_str(),
+                "--full",
+                "--identity-id",
+                "5f0c2a8e-7b1d-4e3f-9a6c-0d1e2f3a4b5c"
+            ]
+        );
+        // With nothing but the id, the start picks this machine's agent.
+        let bare = WindowRun {
+            id: "c-1",
+            agent: None,
+            model: None,
+            separate_codex_home: false,
+            full: false,
+            which: &Which::default(),
+        };
+        assert_eq!(
+            bare.argv("/x/daycare-runner"),
+            (
+                vec![
+                    "/x/daycare-runner".to_string(),
+                    "challenge".into(),
+                    "start".into(),
+                    "c-1".into()
+                ],
+                vec![
+                    "/x/daycare-runner".to_string(),
+                    "challenge".into(),
+                    "submit".into(),
+                    "c-1".into()
+                ]
+            )
         );
     }
 
