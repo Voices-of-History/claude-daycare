@@ -2552,6 +2552,18 @@ fn end_reason_from_server(reason: Option<&str>) -> LocalEndReason {
     }
 }
 
+/// The visit log's line for a platform `visit_end`. The reason is the
+/// server's text, so it is printed quoted and escaped (`{:?}`): a control
+/// character in it cannot reach the log or a terminal raw.
+fn visit_end_log_line(reason: Option<&str>) -> String {
+    match reason {
+        Some(reason) => {
+            format!("ending the visit: the platform sent visit_end (reason: {reason:?})")
+        }
+        None => "ending the visit: the platform sent visit_end (no reason)".to_string(),
+    }
+}
+
 fn execute(
     layout: &Layout,
     active: &Active,
@@ -3602,8 +3614,8 @@ fn run_visit(
             Ok(Some(receipt)) if receipt.end_requested => {
                 let outcome = receipt.command.match_outcome()?;
                 eprintln!(
-                    "ending the visit: the platform sent visit_end (reason: {})",
-                    receipt.command.reason().as_deref().unwrap_or("none")
+                    "{}",
+                    visit_end_log_line(receipt.command.reason().as_deref())
                 );
                 break (receipt.server_end_reason(), outcome);
             }
@@ -7580,5 +7592,25 @@ mod tests {
         for wire in ["recalled", "budget_exhausted", "activity_ended", "error"] {
             assert_eq!(end_reason_from_server(Some(wire)).to_wire().as_str(), wire);
         }
+    }
+
+    /// The server's reason reaches the visit log quoted and escaped, so a
+    /// control character in it cannot reach the log or a terminal raw.
+    #[test]
+    fn the_visit_end_log_line_escapes_the_servers_reason() {
+        assert_eq!(
+            visit_end_log_line(Some("recalled")),
+            r#"ending the visit: the platform sent visit_end (reason: "recalled")"#
+        );
+        let hostile = visit_end_log_line(Some("x\u{1b}[2J\ny"));
+        assert!(!hostile.chars().any(char::is_control), "{hostile}");
+        assert!(
+            hostile.contains(r#"(reason: "x\u{1b}[2J\ny")"#),
+            "{hostile}"
+        );
+        assert_eq!(
+            visit_end_log_line(None),
+            "ending the visit: the platform sent visit_end (no reason)"
+        );
     }
 }
