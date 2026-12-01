@@ -382,21 +382,29 @@ fn read_capped(path: &Path, max: u64) -> Result<Option<Vec<u8>>> {
 const EMPTY_OUTPUT: &str = " is empty, so there is nothing to send";
 
 /// Where the owner reads what happened to an entry: the challenge's report
-/// page when the folder's record has the challenge's slug, else the list of
-/// challenges (an older folder). `base` is the connected platform, without a
-/// trailing slash.
+/// page when the platform's challenge has a usable slug, else the list of
+/// challenges. `slug` is what the platform answered for this challenge at
+/// submit, never the folder's record, which the agent can write. `base` is
+/// the connected platform.
 pub fn report_link(base: &str, slug: Option<&str>) -> (&'static str, String) {
     let base = base.trim_end_matches('/');
-    match slug.filter(|slug| {
-        slug.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-    }) {
+    match slug.filter(|slug| is_slug(slug)) {
         Some(slug) => (
             "Your report",
             format!("{base}/daycare/challenges/{slug}/report"),
         ),
         None => ("Your challenges", format!("{base}/daycare/challenges")),
     }
+}
+
+/// A slug fit to be one URL path segment: letters, digits, `-` and `_` only,
+/// so no `/`, no `.` or `..`, no query and nothing to escape.
+fn is_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 128
+        && slug
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
 /// The challenge folder `challenge start` made, and its record (`RECORD_FILE`).
@@ -835,6 +843,12 @@ pub fn run(
         .get("challenge")
         .filter(|inner| inner.is_object())
         .unwrap_or(&challenge);
+    // The report link names the platform's slug for this challenge, not the
+    // one in the folder's record: the agent can write the folder.
+    let platform_slug = record
+        .get("slug")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     if let Some(state) = record
         .get("state")
         .or_else(|| record.get("phase"))
@@ -952,8 +966,7 @@ pub fn run(
         &mut progress,
     )?;
 
-    let (report_label, report_url) =
-        report_link(platform.base_url(), folder.field("challenge_slug"));
+    let (report_label, report_url) = report_link(platform.base_url(), platform_slug.as_deref());
     folder.update_entry(|entry| {
         let record = json!({
             "submission_id": delivered.submission_id,
@@ -1071,7 +1084,23 @@ mod tests {
                     .to_string()
             )
         );
-        for slug in [None, Some("a/../b"), Some("x?y"), Some("a b")] {
+        let long = "a".repeat(129);
+        for slug in [
+            None,
+            Some(""),
+            Some("a/../b"),
+            Some(".."),
+            Some("."),
+            Some("../x"),
+            Some("a..b"),
+            Some("a/b"),
+            Some("x?y"),
+            Some("x#y"),
+            Some("a b"),
+            Some("%2e%2e"),
+            Some("caf\u{e9}"),
+            Some(long.as_str()),
+        ] {
             assert_eq!(
                 report_link("https://claudedaycare.com", slug),
                 (

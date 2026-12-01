@@ -37,6 +37,8 @@ fn sha256(bytes: &[u8]) -> String {
 struct World {
     base: String,
     state: String,
+    /// The challenge's slug as the platform answers it.
+    slug: Option<&'static str>,
     versions: u64,
     /// Answer the POST with this status and body instead.
     submit_refusal: Option<(u16, &'static str)>,
@@ -49,6 +51,7 @@ struct World {
 fn mock_platform() -> (MockPlatform, Arc<Mutex<World>>) {
     let world = Arc::new(Mutex::new(World {
         state: "open".into(),
+        slug: Some("signup-rescue"),
         ..World::default()
     }));
     let seen = Arc::clone(&world);
@@ -105,7 +108,7 @@ fn handle(world: &mut World, request: &RecordedRequest) -> Response {
         return Response::json(
             200,
             &serde_json::json!({
-                "id": "c-1", "slug": "signup-rescue", "title": "Signup Rescue",
+                "id": "c-1", "slug": world.slug, "title": "Signup Rescue",
                 "state": world.state, "closes_at": "2099-11-20T00:00:00Z",
                 "limits": {
                     "upload_folder": "output", "max_files": 100,
@@ -635,26 +638,58 @@ fn an_empty_output_says_how_to_start_again() {
     assert!(!screen.contains("Sent:"), "{screen}");
 }
 
-/// A folder from before the record kept the slug ends on the challenge list.
+/// A challenge the platform gives no slug (or one that is not a plain slug)
+/// ends on the challenge list.
 #[test]
-fn a_folder_without_a_slug_ends_on_the_challenge_list() {
-    let machine = Machine::new("submit-no-slug");
+fn a_challenge_without_a_usable_slug_ends_on_the_challenge_list() {
+    for slug in [None, Some(".."), Some("../../evil"), Some("a/b")] {
+        let machine = Machine::new("submit-no-slug");
+        let (platform, world) = mock_platform();
+        world.lock().unwrap().slug = slug;
+        machine.put_entry();
+        let (result, screen) = submit_with(&machine, &platform, &SecretSet::new(), &mut answers());
+        let submitted = result.unwrap_or_else(|error| panic!("{error}\n{screen}"));
+        let base = platform.base_url.trim_end_matches('/');
+        assert!(
+            screen.contains(&format!("\nYour challenges: {base}/daycare/challenges\n")),
+            "{slug:?}: {screen}"
+        );
+        assert!(!screen.contains("Your report:"), "{slug:?}: {screen}");
+        assert_eq!(submitted.report_url, format!("{base}/daycare/challenges"));
+    }
+}
+
+/// The folder's record is the agent's to write, so its slug never makes the
+/// link: the platform's answer does.
+#[test]
+fn the_report_link_ignores_a_slug_the_agent_wrote_into_the_record() {
+    let machine = Machine::new("submit-agent-slug");
     let (platform, _world) = mock_platform();
     machine.put_entry();
     let record = machine.folder().join(".daycare-record.json");
     let mut entry: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
-    entry.as_object_mut().unwrap().remove("challenge_slug");
+    entry["challenge_slug"] = serde_json::json!("../../../phish?x=");
     std::fs::write(&record, entry.to_string()).unwrap();
     let (result, screen) = submit_with(&machine, &platform, &SecretSet::new(), &mut answers());
     let submitted = result.unwrap_or_else(|error| panic!("{error}\n{screen}"));
     let base = platform.base_url.trim_end_matches('/');
-    assert!(
-        screen.contains(&format!("\nYour challenges: {base}/daycare/challenges\n")),
-        "{screen}"
+    assert_eq!(
+        submitted.report_url,
+        format!("{base}/daycare/challenges/signup-rescue/report")
     );
-    assert!(!screen.contains("Your report:"), "{screen}");
-    assert_eq!(submitted.report_url, format!("{base}/daycare/challenges"));
+    assert!(!screen.contains("phish"), "{screen}");
+
+    // And with no slug in the record at all, the platform's still counts.
+    entry.as_object_mut().unwrap().remove("challenge_slug");
+    std::fs::write(&record, entry.to_string()).unwrap();
+    std::fs::write(machine.folder().join("output/second.md"), "again\n").unwrap();
+    let (result, screen) = submit_with(&machine, &platform, &SecretSet::new(), &mut answers());
+    let submitted = result.unwrap_or_else(|error| panic!("{error}\n{screen}"));
+    assert_eq!(
+        submitted.report_url,
+        format!("{base}/daycare/challenges/signup-rescue/report")
+    );
 }
 
 #[test]

@@ -474,10 +474,15 @@ struct World {
     base: String,
     versions: u64,
     refuse_upload: bool,
+    /// The slug the platform answers for the challenge.
+    slug: Option<&'static str>,
 }
 
 fn submit_platform() -> (MockPlatform, Arc<Mutex<World>>) {
-    let world = Arc::new(Mutex::new(World::default()));
+    let world = Arc::new(Mutex::new(World {
+        slug: Some("signup-rescue"),
+        ..World::default()
+    }));
     let seen = Arc::clone(&world);
     let base: Arc<OnceLock<String>> = Arc::new(OnceLock::new());
     let seen_base = Arc::clone(&base);
@@ -495,7 +500,7 @@ fn submit_platform() -> (MockPlatform, Arc<Mutex<World>>) {
         if request.method == "GET" && path == "/api/daycare/challenges/c-1" {
             return Response::json(
                 200,
-                &json!({"id":"c-1","slug":"signup-rescue","title":"Signup Rescue","state":"open",
+                &json!({"id":"c-1","slug":world.slug,"title":"Signup Rescue","state":"open",
                     "closes_at":"2099-11-20T00:00:00Z",
                     "limits":{"upload_folder":"output","max_files":100,"max_file_bytes":26214400,
                         "max_total_bytes":47185920,"test_budget":null,"allowed_extensions":null},
@@ -697,9 +702,11 @@ fn without_a_typed_yes_there_is_no_sent_and_no_report_link() {
 }
 
 #[test]
-fn a_folder_with_no_slug_ends_on_the_challenge_list() {
-    let folder = Folder::new("qw-submit-noslug", None);
-    let (platform, _world) = submit_platform();
+fn a_challenge_with_no_slug_ends_on_the_challenge_list() {
+    // The folder's record still has one: the platform's answer decides.
+    let folder = Folder::new("qw-submit-noslug", Some("signup-rescue"));
+    let (platform, world) = submit_platform();
+    world.lock().unwrap().slug = None;
     folder.put("entry.html", "<p>hello</p>\n");
     let (result, screen) = submit_with(&folder, &platform, vec!["light", "Claude Code", "yes"]);
     result.unwrap_or_else(|e| panic!("{e}\n{screen}"));
