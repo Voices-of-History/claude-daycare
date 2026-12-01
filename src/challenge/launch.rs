@@ -65,13 +65,14 @@ pub fn base_command(spec: &LaunchSpec) -> Command {
     command
 }
 
-/// SIGINT and SIGQUIT ignored in this process until dropped.
-struct TerminalKeysGoToTheClient {
+/// SIGINT and SIGQUIT ignored in this process until dropped. Also held by a
+/// challenge window while its start or submit runs (`new_window::run_step`).
+pub(crate) struct TerminalKeysGoToTheClient {
     previous: Vec<(libc::c_int, libc::sighandler_t)>,
 }
 
 impl TerminalKeysGoToTheClient {
-    fn hold() -> Self {
+    pub(crate) fn hold() -> Self {
         let previous = [libc::SIGINT, libc::SIGQUIT]
             .into_iter()
             // SAFETY: setting a disposition to SIG_IGN has no preconditions.

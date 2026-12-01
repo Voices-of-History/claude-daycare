@@ -350,16 +350,20 @@ fn the_new_window_steps_for_claude_and_codex_never_say_before_the_work() {
 // Decision 2: after a failed submit the window shows only the submit line.
 // ============================================================================
 
-/// Run the window script the way a terminal would, with a shell that exits at
-/// once instead of waiting for the owner.
+/// Run the window's command the way a terminal would, with a shell that
+/// exits at once instead of waiting for the owner.
 fn run_script(rig: &Rig, script: &str, path: &str) -> String {
+    run_window_with_shell(rig, script, path, Path::new("/usr/bin/true"))
+}
+
+fn run_window_with_shell(rig: &Rig, script: &str, path: &str, shell: &Path) -> String {
     let out = Command::new("sh")
         .arg("-c")
         .arg(script)
         .env_clear()
         .env("PATH", path)
         .env("HOME", &rig.home)
-        .env("SHELL", "/usr/bin/true")
+        .env("SHELL", shell)
         .env("DAYCARE_HOME", &rig.daycare)
         .env("DAYCARE_TOKEN_FILE", &rig.tokens)
         .env("DAYCARE_CHALLENGE_ROOT", rig.challenge_root())
@@ -423,6 +427,59 @@ fn a_failed_submit_names_only_submit_and_a_failed_start_names_both() {
     assert!(after.contains("challenge start"), "{after}");
     assert!(after.contains("challenge submit"), "{after}");
     in_order(after, &["challenge start", "challenge submit"]);
+}
+
+/// The window is given one short command, `challenge window`. Its start
+/// runs with the window's marker (so it says this window lists the files
+/// next), the agent never sees the marker, and once the submit has failed
+/// the window becomes the owner's shell, without the marker either.
+#[test]
+fn the_window_marks_only_its_start_and_ends_on_the_owners_shell() {
+    let rig = Rig::new("rv-window-marker");
+    let platform = challenge_platform();
+    rig.enroll(&platform);
+    rig.claude_on_path();
+    let command = window_script(&rig);
+    assert!(command.starts_with("'/"), "{command}");
+    assert!(
+        command.ends_with("' challenge window c-1 --agent claude"),
+        "{command}"
+    );
+    let shell = rig.root.join("fake-shell");
+    support::testdir::write_executable(
+        &shell,
+        "#!/bin/sh\necho \"SHELL-RAN marker=${DAYCARE_CHALLENGE_WINDOW:-unset}\"\n",
+    );
+    let ran = run_window_with_shell(&rig, &command, &rig.path(), &shell);
+    in_order(
+        &ran,
+        &[
+            "  3. This window then lists the files it would send.",
+            "CLAUDE-SCREEN",
+            "That did not finish. Read the message above, then send the files with:\n",
+            " challenge submit c-1\n",
+            "SHELL-RAN marker=unset\n",
+        ],
+    );
+    let env = support::recorded_env(&rig.root);
+    assert!(env.contains_key("HOME"), "the agent did not run: {env:?}");
+    assert!(!env.contains_key("DAYCARE_CHALLENGE_WINDOW"), "{env:?}");
+
+    // It is for a terminal window: never under --json, never inside a
+    // challenge session.
+    let out = rig.run(&[], &["challenge", "window", "c-1", "--json"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("has no --json"), "{}", text(&out));
+    let out = rig.run(
+        &[("DAYCARE_CHALLENGE_SESSION", "e1")],
+        &["challenge", "window", "c-1"],
+    );
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("does not run inside a challenge session"),
+        "{}",
+        text(&out)
+    );
 }
 
 // ============================================================================
