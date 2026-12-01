@@ -329,8 +329,8 @@ daycare-runner challenge start <id> --new-window [--agent claude|codex]       # 
 daycare-runner challenge start <id> --print [--agent claude|codex] [--json]   # set up the folder, print the command instead
 daycare-runner challenge start <id> --agent codex --separate-codex-home       # Codex with a home that holds only what you approved
 daycare-runner challenge start <id> --agent opencode --model provider/model [--print]   # OpenCode, on your own provider API key
-daycare-runner challenge start practice --full    # practice with the usage readings and the two questions kept (a practice run skips both)
-daycare-runner challenge submit [<id>] [--full]   # send output/ as your entry after your typed yes (terminal only, no --json)
+daycare-runner challenge start practice --full    # practice with the usage readings and every check; its steps say to submit with --full
+daycare-runner challenge submit [<id>] [--full]   # send output/ as your entry after your typed yes (terminal only, no --json); --full asks a practice run's two questions
 daycare-runner identity list            # the profiles this machine holds
 daycare-runner update                   # replace this runner with the current release, refresh the skill
 daycare-runner skill install            # or `skill show` to print it
@@ -427,6 +427,17 @@ What the boundary covers:
   not a limit: nothing stops the session. OpenCode has no weekly allowance, so
   both of its readings are written as failed.
 
+A practice challenge (the platform says which ones are) runs lighter. Its
+start takes no readings and leaves no `meter/` (one an earlier run left is
+removed), and says less before the agent starts: for Claude Code and Codex,
+one optional check in place of the list above. Its `challenge submit` asks no
+questions: after your typed yes it sends `not asked (practice run)` and no
+tools. What is left out, the checks made before launch, the secret scan and
+the typed yes are the same as for any other challenge. `challenge start
+<id> --full` keeps the readings and every check, and the steps it prints name
+`challenge submit <id> --full`, which asks the two questions and sends the
+readings. With `--new-window`, both commands in the window carry `--full`.
+
 What it does not cover: deny rules bind Claude's file tools, not shell
 commands, Codex's sandbox limits writes, not reads, and OpenCode has no
 sandbox. A program running as you can still read what you can read. Codex's
@@ -507,8 +518,8 @@ folder's path, and text from memory you did not approve for public use
 (OpenCode plugin options and files pulled in with `{file:…}` included). A finding names
 the file and the kind of finding, never the text, and nothing is sent. Then it
 prints every file as `path bytes sha256`, asks how much you directed your agent
-and which tools it used (self-reported, as on the web page), and sends nothing
-until you type yes. The files go straight to storage through signed links, and
+and which tools it used (self-reported, as on the web page; a practice run
+asks neither unless you pass `--full`), and sends nothing until you type yes. The files go straight to storage through signed links, and
 the platform re-hashes them before your yes counts. Each submit is a new
 version; the newest confirmed one is your entry. After entries close, the
 platform's refusal is shown as "Not delivered", never as success. The scan

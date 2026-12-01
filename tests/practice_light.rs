@@ -481,6 +481,61 @@ fn full_on_start_restores_readings_and_the_check_block_for_practice() {
     assert!(s.contains("Usage reading after the session"), "{s}");
 }
 
+/// Run by hand, a practice start kept whole by `--full` names the submit
+/// that keeps it whole too; nothing else names `--full`.
+#[test]
+fn full_by_hand_names_submit_with_full_and_nothing_else_does() {
+    let (m, _p, shape) = ready(BY_CLOSE, "pl-4-by-hand");
+    let out = m.start(&[], "claude", &["--full"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let s = stdout(&out);
+    let step = s
+        .lines()
+        .find(|line| line.starts_with("  3. "))
+        .unwrap_or_else(|| panic!("no step 3:\n{s}"));
+    assert!(
+        step.contains(" challenge submit c-1 --full: it lists the files it would send."),
+        "{step}"
+    );
+    // The same practice run without --full, and any other challenge with
+    // it, name no --full anywhere.
+    let plain = m.start(&[], "claude", &[]);
+    assert!(plain.status.success(), "{}", text(&plain));
+    assert!(!text(&plain).contains("--full"), "{}", text(&plain));
+    for ranked in [REAL, RANKED_NINE] {
+        *shape.lock().unwrap() = ranked;
+        let out = m.start(&[], "claude", &["--full"]);
+        assert!(out.status.success(), "{}", text(&out));
+        assert!(!text(&out).contains("--full"), "{}", text(&out));
+        assert!(
+            stdout(&out).contains(" challenge submit c-1: it lists the files"),
+            "{}",
+            stdout(&out)
+        );
+    }
+}
+
+/// The help says what --full does on each command, and that the questions
+/// come from submit's.
+#[test]
+fn the_help_says_submit_needs_full_for_the_questions() {
+    let m = Machine::new("pl-4-help");
+    let start = text(&m.run(&[], &["challenge", "start", "--help"]));
+    assert!(
+        start.contains("`challenge submit <id> --full`, which asks the two questions"),
+        "{start}"
+    );
+    assert!(
+        !start.contains("keep the usage readings and the two questions at submit"),
+        "{start}"
+    );
+    let submit = text(&m.run(&[], &["challenge", "submit", "--help"]));
+    assert!(
+        submit.contains("Practice only: ask the two questions and send the usage readings"),
+        "{submit}"
+    );
+}
+
 #[test]
 fn full_on_start_with_codex_reads_usage_for_practice() {
     let (m, _p, _) = ready(BY_CLOSE, "pl-4-codex");
@@ -902,6 +957,82 @@ fn a_record_claiming_practice_on_a_real_challenge_still_gets_both_questions() {
         40.0
     );
     assert!(run.screen.contains("self-reported"), "{}", run.screen);
+}
+
+/// A practice submit under `--full` that gets no yes says to run it again
+/// with `--full`; without it, or on any other challenge, the hint is the one
+/// it always was.
+#[test]
+fn the_retry_hint_keeps_full_only_for_a_practice_run_kept_whole() {
+    let runner = daycare_runner::hints::runner();
+    let questions_then_no = || vec![Some("light"), Some("Claude Code"), Some("no")];
+    for (label, shape, full, answers, again) in [
+        (
+            "practice-full",
+            BY_CLOSE,
+            true,
+            questions_then_no(),
+            "challenge submit --full` again",
+        ),
+        (
+            "practice",
+            BY_CLOSE,
+            false,
+            vec![Some("no")],
+            "challenge submit` again",
+        ),
+        (
+            "real-full",
+            REAL,
+            true,
+            questions_then_no(),
+            "challenge submit` again",
+        ),
+        (
+            "ranked-nine-full",
+            RANKED_NINE,
+            true,
+            questions_then_no(),
+            "challenge submit` again",
+        ),
+    ] {
+        let f = Folder::new(&format!("pl-sub-retry-{label}"), false);
+        let p = submit_platform(shape);
+        let asked = answers.len();
+        let run = submit_run(&f, &p, full, answers);
+        assert_eq!(run.asked.len(), asked, "{label}: {:?}", run.asked);
+        let error = run.result.as_ref().err().unwrap_or_else(|| panic!("{label} sent"));
+        assert_eq!(
+            error.message(),
+            format!(
+                "you did not type yes, so nothing was sent. Run `{runner} {again} when you are \
+                 ready"
+            ),
+            "{label}"
+        );
+        assert!(
+            p.mock.requests().iter().all(|r| r.method == "GET"),
+            "{label}: something was sent"
+        );
+    }
+}
+
+/// Nothing in output/: the way back keeps `--full` the same way.
+#[test]
+fn an_empty_output_names_start_with_full_only_for_a_practice_run_kept_whole() {
+    for (label, shape, full, start) in [
+        ("practice-full", BY_CLOSE, true, "challenge start c-1 --full"),
+        ("practice", BY_CLOSE, false, "challenge start c-1"),
+        ("real-full", REAL, true, "challenge start c-1"),
+    ] {
+        let f = Folder::new(&format!("pl-sub-empty-{label}"), false);
+        std::fs::remove_file(f.root().join("c-1/output/entry.html")).unwrap();
+        let p = submit_platform(shape);
+        let run = submit_run(&f, &p, full, vec![]);
+        let error = run.result.as_ref().err().unwrap_or_else(|| panic!("{label} sent"));
+        assert!(error.message().ends_with(start), "{label}: {error}");
+        assert!(run.asked.is_empty(), "{label}: {:?}", run.asked);
+    }
 }
 
 #[test]

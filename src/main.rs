@@ -372,8 +372,11 @@ enum ChallengeAction {
     /// ANTHROPIC_API_KEY unless it is the key for the OpenCode provider you
     /// chose. A usage reading is written to meter/start.json and
     /// meter/end.json; it is a reading, not a limit (OpenCode has none, so
-    /// its readings are recorded as failed). A practice run skips those
-    /// usage readings and the two questions at submit; --full keeps them.
+    /// its readings are recorded as failed). A practice run takes no usage
+    /// readings, and its `challenge submit` asks only for the typed yes.
+    /// With --full it takes the readings, and the steps it prints name
+    /// `challenge submit <id> --full`, which asks the two questions. With
+    /// --new-window, both commands in the window carry --full.
     ///
     /// OpenCode needs --model provider/model and runs on your own provider
     /// API key only: a subscription login for that provider stops the start.
@@ -413,9 +416,11 @@ enum ChallengeAction {
         /// with --print.
         #[arg(long)]
         separate_codex_home: bool,
-        /// Practice only: keep the usage readings and the two questions at
-        /// submit, as a real challenge has them. Without it a practice run
-        /// skips both. A real challenge always has them.
+        /// Practice only: take the usage readings and list every check, as
+        /// any other challenge does. The two questions are asked by
+        /// `challenge submit <id> --full`, which the steps it prints name;
+        /// with --new-window, the window's submit carries --full too. Any
+        /// other challenge always has both.
         #[arg(long)]
         full: bool,
         /// Claude Code binary to run.
@@ -446,8 +451,10 @@ enum ChallengeAction {
     Submit {
         /// The challenge id or slug. Defaults to the challenge folder you are in.
         id: Option<String>,
-        /// Practice only: ask the two questions, as a real challenge does.
-        /// Without it a practice run asks only for the typed yes.
+        /// Practice only: ask the two questions and send the usage readings
+        /// in meter/ (taken by `challenge start --full`), as any other
+        /// challenge does. Without it a practice run asks only for the typed
+        /// yes and sends no readings.
         #[arg(long)]
         full: bool,
         #[command(flatten)]

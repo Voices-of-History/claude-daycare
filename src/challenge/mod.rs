@@ -541,6 +541,8 @@ pub fn start_with(request: StartRequest<'_>, full: bool, out: Out) -> Result<()>
                     RunShape::Practice => launch::practice_notes(client),
                 },
                 shape,
+                // `--full` matters to submit only on a practice challenge.
+                submit_full: full && detail.is_practice(),
                 now,
             },
             out,

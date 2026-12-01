@@ -140,6 +140,10 @@ pub struct SessionRun<'a> {
     pub notes: Vec<&'static str>,
     /// Practice: no readings, the shorter window.
     pub shape: RunShape,
+    /// A practice challenge kept whole by `--full`: the submit command the
+    /// owner is told to run carries `--full` too, or it would skip the
+    /// questions and the readings this run took.
+    pub submit_full: bool,
     pub now: fn() -> String,
 }
 
@@ -227,6 +231,7 @@ pub fn run_session(run: SessionRun<'_>, out: Out) -> Result<()> {
         excluded,
         notes,
         shape,
+        submit_full,
         now,
     } = run;
     let folder = input.folder;
@@ -295,7 +300,14 @@ pub fn run_session(run: SessionRun<'_>, out: Out) -> Result<()> {
         );
     }
     let in_window = std::env::var_os(crate::new_window::WINDOW_ENV).is_some();
-    for line in what_happens_now(client.client(), product, challenge_id, in_window, shape) {
+    for line in what_happens_now(
+        client.client(),
+        product,
+        challenge_id,
+        in_window,
+        shape,
+        submit_full,
+    ) {
         say(out, line);
     }
     say(out, format!("Starting {product} in {}.", folder.display()));
@@ -376,13 +388,16 @@ pub fn run_session(run: SessionRun<'_>, out: Out) -> Result<()> {
 /// a practice run that check is optional, so step 2 does not ask for it;
 /// step 3 still says a failed one means no yes. In a challenge window
 /// `challenge submit` follows in the same window; run anywhere else, the
-/// owner runs it, so step 3 says how.
+/// owner runs it, so step 3 says how: with `--full` when `submit_full` (a
+/// practice challenge kept whole by `--full`), or submit would skip the
+/// questions and the readings.
 pub fn what_happens_now(
     client: Client,
     product: &str,
     challenge_id: &str,
     in_window: bool,
     shape: RunShape,
+    submit_full: bool,
 ) -> Vec<String> {
     let (first, second) = match client {
         Client::Claude | Client::Codex => (
@@ -408,9 +423,11 @@ pub fn what_happens_now(
             .to_string()
     } else {
         format!(
-            "  3. Then run {} challenge submit {challenge_id}: it lists the files it would send. \
-             Type yes to send them, unless a check above showed something you did not approve.",
-            crate::hints::runner()
+            "  3. Then run {} challenge submit {challenge_id}{}: it lists the files it would \
+             send. Type yes to send them, unless a check above showed something you did not \
+             approve.",
+            crate::hints::runner(),
+            if submit_full { " --full" } else { "" }
         )
     };
     vec![
@@ -475,7 +492,7 @@ mod tests {
 
     #[test]
     fn the_banner_says_what_happens_for_each_client() {
-        let window = what_happens_now(Client::Claude, "Claude Code", "c-1", true, RunShape::Full);
+        let window = what_happens_now(Client::Claude, "Claude Code", "c-1", true, RunShape::Full, false);
         assert_eq!(
             window,
             [
@@ -490,10 +507,10 @@ mod tests {
                 "",
             ]
         );
-        let codex = what_happens_now(Client::Codex, "Codex", "c-1", true, RunShape::Full);
+        let codex = what_happens_now(Client::Codex, "Codex", "c-1", true, RunShape::Full, false);
         assert!(codex[2].starts_with("  1. Codex starts below and begins the challenge by itself."));
         assert_eq!(codex[3], window[3]);
-        let opencode = what_happens_now(Client::Opencode, "OpenCode", "c-1", true, RunShape::Full);
+        let opencode = what_happens_now(Client::Opencode, "OpenCode", "c-1", true, RunShape::Full, false);
         assert_eq!(
             opencode[2],
             "  1. OpenCode starts below. Tell it: Read BRIEF.md and do the challenge."
@@ -501,7 +518,7 @@ mod tests {
         // OpenCode's own check is made before the owner starts the work.
         assert_eq!(opencode[3], "  2. When it says it is done, type /exit.");
         // Run by hand, nothing submits after it: step 3 names the command.
-        let by_hand = what_happens_now(Client::Claude, "Claude Code", "c-1", false, RunShape::Full);
+        let by_hand = what_happens_now(Client::Claude, "Claude Code", "c-1", false, RunShape::Full, false);
         assert_eq!(
             by_hand[4],
             format!(
@@ -551,9 +568,9 @@ mod tests {
     fn the_practice_banner_drops_only_the_required_checks_from_step_two() {
         for (client, product) in [(Client::Claude, "Claude Code"), (Client::Codex, "Codex")] {
             for in_window in [true, false] {
-                let full = what_happens_now(client, product, "p-1", in_window, RunShape::Full);
+                let full = what_happens_now(client, product, "p-1", in_window, RunShape::Full, false);
                 let practice =
-                    what_happens_now(client, product, "p-1", in_window, RunShape::Practice);
+                    what_happens_now(client, product, "p-1", in_window, RunShape::Practice, false);
                 assert_eq!(practice[3], "  2. When it says it is done, type /exit.");
                 for at in [0, 1, 2, 4, 5, 6] {
                     assert_eq!(practice[at], full[at], "{product} line {at}");
@@ -571,10 +588,48 @@ mod tests {
                 "OpenCode",
                 "p-1",
                 true,
-                RunShape::Practice
+                RunShape::Practice,
+                false
             ),
-            what_happens_now(Client::Opencode, "OpenCode", "p-1", true, RunShape::Full)
+            what_happens_now(Client::Opencode, "OpenCode", "p-1", true, RunShape::Full, false)
         );
+    }
+
+    /// A practice challenge kept whole by `--full`, run by hand: step 3's
+    /// submit carries `--full`, or it would skip the questions and the
+    /// readings. Nothing else names it: not a plain practice run, not the
+    /// window (its own submit already carries it), not any other challenge.
+    #[test]
+    fn step_three_by_hand_carries_full_only_for_a_practice_run_kept_whole() {
+        let runner = crate::hints::runner();
+        for (client, product) in [
+            (Client::Claude, "Claude Code"),
+            (Client::Codex, "Codex"),
+            (Client::Opencode, "OpenCode"),
+        ] {
+            let kept = what_happens_now(client, product, "p-1", false, RunShape::Full, true);
+            assert_eq!(
+                kept[4],
+                format!(
+                    "  3. Then run {runner} challenge submit p-1 --full: it lists the files it \
+                     would send. Type yes to send them, unless a check above showed something \
+                     you did not approve."
+                ),
+                "{product}"
+            );
+            // The rest is the full run's, word for word.
+            let full = what_happens_now(client, product, "p-1", false, RunShape::Full, false);
+            for at in [0, 1, 2, 3, 5, 6] {
+                assert_eq!(kept[at], full[at], "{product} line {at}");
+            }
+            for lines in [
+                full,
+                what_happens_now(client, product, "p-1", false, RunShape::Practice, false),
+                what_happens_now(client, product, "p-1", true, RunShape::Full, true),
+            ] {
+                assert!(lines.iter().all(|line| !line.contains("--full")), "{lines:?}");
+            }
+        }
     }
 
     /// The practice window, before the steps, for each client.

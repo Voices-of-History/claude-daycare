@@ -910,7 +910,11 @@ pub fn run_with(
     }
     // The platform's answer, not the folder's record: the agent can write
     // the folder, and must not be able to skip the questions.
-    let shape = RunShape::new(platform_says_practice(record), full);
+    let practice = platform_says_practice(record);
+    let shape = RunShape::new(practice, full);
+    // A command this run suggests keeps `--full` where it matters (a
+    // practice challenge), so following it never drops the questions.
+    let full_flag = if practice && full { " --full" } else { "" };
     let limits = Limits::from_challenge(&challenge);
 
     let manifest = collect_output(&folder.output_dir(), &limits).map_err(|error| {
@@ -918,7 +922,7 @@ pub fn run_with(
             // The agent stopped before it wrote anything: say how to go back.
             Error::new(format!(
                 "{}. Start the challenge again and let your agent finish (it puts its files in \
-                 {OUTPUT_FOLDER}/): {} challenge start {}",
+                 {OUTPUT_FOLDER}/): {} challenge start {}{full_flag}",
                 error.message(),
                 crate::hints::runner(),
                 folder.challenge_id
@@ -994,8 +998,8 @@ pub fn run_with(
     ));
     if !is_yes(&answer) {
         return Err(Error::new(format!(
-            "you did not type yes, so nothing was sent. Run `{} challenge submit` again when you \
-             are ready",
+            "you did not type yes, so nothing was sent. Run `{} challenge submit{full_flag}` \
+             again when you are ready",
             crate::hints::runner()
         )));
     }
