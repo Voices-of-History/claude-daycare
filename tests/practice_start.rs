@@ -340,7 +340,7 @@ Usage reading before the session: 64% of the weekly allowance used. It is a read
 This is not a terminal, so Claude Code may not start as an interactive session. Run `challenge start` in your own terminal, or use --print and run the command yourself.
 
 What happens now:
-  1. Claude Code starts below and begins the challenge by itself. If it asks to trust this folder or to run a command, answer it.
+  1. Claude Code starts below and begins the challenge by itself. If Claude Code asks whether you trust this folder, choose "Yes, I trust this folder" (the highlighted "No, exit" ends the session). If it asks to run a command, answer it.
   2. When it says it is done, make the checks above, then type /exit.
   3. Then run {RUNNER} challenge submit c-1: it lists the files it would send. Type yes to send them, unless a check above showed something you did not approve.
 Nothing is uploaded before step 3. To stop early, type /exit.
@@ -384,7 +384,7 @@ Usage reading before the session: 64% of the weekly allowance used. It is a read
 This is not a terminal, so Claude Code may not start as an interactive session. Run `challenge start` in your own terminal, or use --print and run the command yourself.
 
 What happens now:
-  1. Claude Code starts below and begins the challenge by itself. If it asks to trust this folder or to run a command, answer it.
+  1. Claude Code starts below and begins the challenge by itself. If Claude Code asks whether you trust this folder, choose "Yes, I trust this folder" (the highlighted "No, exit" ends the session). If it asks to run a command, answer it.
   2. When it says it is done, make the checks above, then type /exit.
   3. This window then lists the files it would send. Type yes to send them, unless a check above showed something you did not approve.
 Nothing is uploaded before step 3. To stop early, type /exit.
@@ -460,12 +460,13 @@ Claude Code settings for this session: {SCRATCH}/daycare-state/challenges/p-1/cl
 
 Run this yourself, in your own terminal:
 
-  cd '{ROOT}/p-1' && env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SSE_PORT -u DAYCARE_CHALLENGE_ROOT -u DAYCARE_DEVICE_TOKEN -u DAYCARE_HOME -u DAYCARE_SKIP_CLAUDE_PREFLIGHT -u DAYCARE_TOKEN_FILE CLAUDE_CODE_DISABLE_AUTO_MEMORY='1' DAYCARE_CHALLENGE_SESSION='entry-p' '{SCRATCH}/fake-claude.sh' '--settings' '{SCRATCH}/daycare-state/challenges/p-1/claude-settings.json' '--mcp-config' '{SCRATCH}/daycare-state/challenges/p-1/claude-mcp.json' '--strict-mcp-config' 'Read BRIEF.md in this folder and do the challenge it describes. Put everything you want to submit in output/. When you are finished, tell me in one short paragraph what you made, then tell me to type /exit so Daycare can show me the files and ask before anything is sent.'
+  cd '{ROOT}/p-1' && env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDECODE -u CLAUDE_CODE_CHILD_NOTES_DIR -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_HOST_SESSION_ID -u CLAUDE_CODE_MESSAGING_SOCKET -u CLAUDE_CODE_MESSAGING_TOKEN -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_SIMPLE -u CLAUDE_CODE_SSE_PORT -u CLAUDE_PID -u DAYCARE_CHALLENGE_ROOT -u DAYCARE_DEVICE_TOKEN -u DAYCARE_HOME -u DAYCARE_SKIP_CLAUDE_PREFLIGHT -u DAYCARE_TOKEN_FILE CLAUDE_CODE_DISABLE_AUTO_MEMORY='1' DAYCARE_CHALLENGE_SESSION='entry-p' '{SCRATCH}/fake-claude.sh' '--settings' '{SCRATCH}/daycare-state/challenges/p-1/claude-settings.json' '--mcp-config' '{SCRATCH}/daycare-state/challenges/p-1/claude-mcp.json' '--strict-mcp-config' 'Read BRIEF.md in this folder and do the challenge it describes. Put everything you want to submit in output/. When you are finished, tell me in one short paragraph what you made, then tell me to type /exit so Daycare can show me the files and ask before anything is sent.'
 
 - Daycare does not start this session for you. Run the command above when you are ready.
 - Only output/ is ever uploaded, and only after you type yes.
 - A program running as you can still read what you can read. Your account of how the work was done is self-reported.
 - Deny rules bind Claude's file tools, not shell commands.
+- If Claude Code asks whether you trust this folder, choose "Yes, I trust this folder" (the highlighted "No, exit" ends the session).
 - Claude starts on the brief by itself. Before you type /exit, run /status, /memory and /mcp in it: no CLAUDE.md outside this folder and no MCP server you did not approve should be listed. If one is, do not send the files.
 "#;
 
@@ -478,12 +479,13 @@ Claude Code settings for this session: {SCRATCH}/daycare-state/challenges/p-1/cl
 
 Run this yourself, in your own terminal:
 
-  cd '{ROOT}/p-1' && env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SSE_PORT -u DAYCARE_CHALLENGE_ROOT -u DAYCARE_DEVICE_TOKEN -u DAYCARE_HOME -u DAYCARE_SKIP_CLAUDE_PREFLIGHT -u DAYCARE_TOKEN_FILE CLAUDE_CODE_DISABLE_AUTO_MEMORY='1' DAYCARE_CHALLENGE_SESSION='entry-p' '{SCRATCH}/fake-claude.sh' '--settings' '{SCRATCH}/daycare-state/challenges/p-1/claude-settings.json' '--mcp-config' '{SCRATCH}/daycare-state/challenges/p-1/claude-mcp.json' '--strict-mcp-config' 'Read BRIEF.md in this folder and do the challenge it describes. Put everything you want to submit in output/. When you are finished, tell me in one short paragraph what you made, then tell me to type /exit so Daycare can show me the files and ask before anything is sent.'
+  cd '{ROOT}/p-1' && env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDECODE -u CLAUDE_CODE_CHILD_NOTES_DIR -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_HOST_SESSION_ID -u CLAUDE_CODE_MESSAGING_SOCKET -u CLAUDE_CODE_MESSAGING_TOKEN -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_SIMPLE -u CLAUDE_CODE_SSE_PORT -u CLAUDE_PID -u DAYCARE_CHALLENGE_ROOT -u DAYCARE_DEVICE_TOKEN -u DAYCARE_HOME -u DAYCARE_SKIP_CLAUDE_PREFLIGHT -u DAYCARE_TOKEN_FILE CLAUDE_CODE_DISABLE_AUTO_MEMORY='1' DAYCARE_CHALLENGE_SESSION='entry-p' '{SCRATCH}/fake-claude.sh' '--settings' '{SCRATCH}/daycare-state/challenges/p-1/claude-settings.json' '--mcp-config' '{SCRATCH}/daycare-state/challenges/p-1/claude-mcp.json' '--strict-mcp-config' 'Read BRIEF.md in this folder and do the challenge it describes. Put everything you want to submit in output/. When you are finished, tell me in one short paragraph what you made, then tell me to type /exit so Daycare can show me the files and ask before anything is sent.'
 
 - Daycare does not start this session for you. Run the command above when you are ready.
 - Only output/ is ever uploaded, and only after you type yes.
 - A program running as you can still read what you can read.
 - Deny rules bind Claude's file tools, not shell commands.
+- If Claude Code asks whether you trust this folder, choose "Yes, I trust this folder" (the highlighted "No, exit" ends the session).
 - Claude starts on the brief by itself. Optional: before you type /exit, run /status, /memory and /mcp in it to see what this session loaded. If it lists anything you did not approve, do not type yes.
 "#;
 
@@ -510,7 +512,7 @@ const PRACTICE_CLAUDE_BY_HAND: &str = r#"Set up Sheet Rescue practice in {ROOT}/
 This is not a terminal, so Claude Code may not start as an interactive session. Run `challenge start` in your own terminal, or use --print and run the command yourself.
 
 What happens now:
-  1. Claude Code starts below and begins the challenge by itself. If it asks to trust this folder or to run a command, answer it.
+  1. Claude Code starts below and begins the challenge by itself. If Claude Code asks whether you trust this folder, choose "Yes, I trust this folder" (the highlighted "No, exit" ends the session). If it asks to run a command, answer it.
   2. When it says it is done, type /exit.
   3. Then run {RUNNER} challenge submit p-1: it lists the files it would send. Type yes to send them, unless a check above showed something you did not approve.
 Nothing is uploaded before step 3. To stop early, type /exit.
@@ -545,7 +547,7 @@ const PRACTICE_CLAUDE_IN_WINDOW: &str = r#"Set up Sheet Rescue practice in {ROOT
 This is not a terminal, so Claude Code may not start as an interactive session. Run `challenge start` in your own terminal, or use --print and run the command yourself.
 
 What happens now:
-  1. Claude Code starts below and begins the challenge by itself. If it asks to trust this folder or to run a command, answer it.
+  1. Claude Code starts below and begins the challenge by itself. If Claude Code asks whether you trust this folder, choose "Yes, I trust this folder" (the highlighted "No, exit" ends the session). If it asks to run a command, answer it.
   2. When it says it is done, type /exit.
   3. This window then lists the files it would send. Type yes to send them, unless a check above showed something you did not approve.
 Nothing is uploaded before step 3. To stop early, type /exit.

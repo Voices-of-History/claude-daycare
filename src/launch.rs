@@ -82,12 +82,42 @@ pub const MCP_SETTLE: Duration = Duration::from_secs(8);
 /// `CLAUDECODE` / `CLAUDE_CODE_ENTRYPOINT` / `CLAUDE_CODE_SSE_PORT`: set when
 /// the companion itself is started from inside a Claude Code session. Leaving
 /// them makes the child believe it is nested in that parent session.
+///
+/// The parent session's own markers go for the same reason, and the messaging
+/// pair because it is a way into that parent:
+/// - `CLAUDE_CODE_CHILD_SESSION`: set in every subprocess Claude Code spawns.
+///   A nested interactive `claude` that sees it is left out of resume and
+///   history.
+/// - `CLAUDE_CODE_SESSION_ID` / `CLAUDE_CODE_HOST_SESSION_ID`: the parent's
+///   session ids.
+/// - `CLAUDE_CODE_MESSAGING_SOCKET` / `CLAUDE_CODE_MESSAGING_TOKEN`: the
+///   parent's inbox socket and the token that opens it.
+/// - `CLAUDE_PID`: the parent's process id.
+/// - `CLAUDE_CODE_CHILD_NOTES_DIR`: the parent's notes folder.
+///
+/// `CLAUDE_CODE_SIMPLE` goes too: `--bare` sets it to 1, and bare mode never
+/// reads OAuth or the keychain, so a child on a subscription could not sign in.
+///
+/// `CLAUDE_CODE_HOST_SESSION_ID` and `CLAUDE_CODE_CHILD_NOTES_DIR` are not in
+/// Claude Code's documented variables; they are here by name. The owner's own
+/// settings stay: `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_OAUTH_TOKEN`,
+/// `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_USE_BEDROCK` / `_VERTEX`, proxies, and the
+/// account and feature variables Claude Code sets, which may take part in
+/// sign-in.
 pub const STRIPPED_CHILD_ENV: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CODE_SSE_PORT",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_HOST_SESSION_ID",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_PID",
+    "CLAUDE_CODE_CHILD_NOTES_DIR",
+    "CLAUDE_CODE_SIMPLE",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -725,6 +755,36 @@ mod tests {
         assert!(STRIPPED_CHILD_ENV.contains(&"ANTHROPIC_API_KEY"));
         assert!(STRIPPED_CHILD_ENV.contains(&"ANTHROPIC_AUTH_TOKEN"));
         assert!(STRIPPED_CHILD_ENV.contains(&"CLAUDECODE"));
+    }
+
+    /// Started from inside a Claude Code session, the child must not look
+    /// like part of it: none of the parent's session markers, and not its
+    /// messaging socket or token. The owner's own settings stay.
+    #[test]
+    fn stripped_env_drops_the_parent_claude_session() {
+        for name in [
+            "CLAUDE_CODE_CHILD_SESSION",
+            "CLAUDE_CODE_SESSION_ID",
+            "CLAUDE_CODE_HOST_SESSION_ID",
+            "CLAUDE_CODE_MESSAGING_SOCKET",
+            "CLAUDE_CODE_MESSAGING_TOKEN",
+            "CLAUDE_PID",
+            "CLAUDE_CODE_CHILD_NOTES_DIR",
+            // Bare mode: no OAuth, so no subscription sign-in.
+            "CLAUDE_CODE_SIMPLE",
+        ] {
+            assert!(STRIPPED_CHILD_ENV.contains(&name), "{name} is inherited");
+        }
+        for name in [
+            "ANTHROPIC_BASE_URL",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "CLAUDE_CONFIG_DIR",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_VERTEX",
+            "HTTPS_PROXY",
+        ] {
+            assert!(!STRIPPED_CHILD_ENV.contains(&name), "{name} is stripped");
+        }
     }
 
     #[test]

@@ -798,6 +798,9 @@ mod tests {
             "DAYCARE_TOKEN_FILE",
             "DAYCARE_HOME",
             "ANTHROPIC_API_KEY",
+            "CLAUDE_CODE_CHILD_SESSION",
+            "CLAUDE_CODE_MESSAGING_TOKEN",
+            "CLAUDE_CODE_SIMPLE",
         ] {
             assert!(launch.env_unset.iter().any(|n| n == name), "{name}");
         }

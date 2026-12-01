@@ -19,6 +19,13 @@ fn the_child_never_inherits_api_credentials_or_the_parent_session() {
     std::env::set_var("ANTHROPIC_AUTH_TOKEN", "should-not-be-inherited");
     std::env::set_var("CLAUDECODE", "1");
     std::env::set_var("CLAUDE_CODE_ENTRYPOINT", "cli");
+    // The parent session's markers, and the way into its inbox.
+    std::env::set_var("CLAUDE_CODE_CHILD_SESSION", "1");
+    std::env::set_var("CLAUDE_CODE_SESSION_ID", "parent-session-id");
+    std::env::set_var("CLAUDE_CODE_MESSAGING_SOCKET", "/parent/inbox.sock");
+    std::env::set_var("CLAUDE_CODE_MESSAGING_TOKEN", "parent-inbox-token");
+    // A parent started with --bare: bare mode never reads OAuth.
+    std::env::set_var("CLAUDE_CODE_SIMPLE", "1");
     std::env::set_var("DAYCARE_DEVICE_TOKEN", "stale-parent-token");
     std::env::set_var("DAYCARE_KEEP_ME", "inherited");
 
@@ -60,6 +67,15 @@ fn the_child_never_inherits_api_credentials_or_the_parent_session() {
         "turn ran as a nested session"
     );
     assert!(!env.contains_key("CLAUDE_CODE_ENTRYPOINT"));
+    for name in [
+        "CLAUDE_CODE_CHILD_SESSION",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CODE_MESSAGING_SOCKET",
+        "CLAUDE_CODE_MESSAGING_TOKEN",
+        "CLAUDE_CODE_SIMPLE",
+    ] {
+        assert!(!env.contains_key(name), "{name} reached the turn");
+    }
 
     // Everything else is inherited, including PATH and the device token.
     assert_eq!(

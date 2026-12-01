@@ -205,11 +205,14 @@ impl LocalEndReason {
         }
     }
 
-    /// One sentence for a human, and for the `--json` `reason_text`.
+    /// One sentence for a human, and for the `--json` `reason_text`. The
+    /// visiting agent reads it too, in its day report, so `Recalled` names no
+    /// one: to the agent "you" is itself, and a recall can come from the
+    /// owner's browser, a revoked computer, or `visit recall` here.
     pub fn explain(self) -> &'static str {
         match self {
             LocalEndReason::BudgetExpired => "the visit spent everything it was given",
-            LocalEndReason::Recalled => "you called it home",
+            LocalEndReason::Recalled => "it was called home",
             LocalEndReason::ActivityEnded => "what it went to do finished",
             LocalEndReason::PlatformError => "the visit ended with an error",
             LocalEndReason::RateLimited => "your Claude account hit a rate limit",
@@ -1764,6 +1767,15 @@ mod tests {
         assert_eq!(LocalEndReason::RateLimited.to_wire(), VisitEndReason::Error);
         assert_eq!(LocalEndReason::Failed.to_wire(), VisitEndReason::Error);
         assert_eq!(LocalEndReason::Interrupted.to_wire(), VisitEndReason::Error);
+    }
+
+    /// The visiting agent reads this sentence in its day report, where "you"
+    /// would be itself. A recall names no one: this machine cannot tell the
+    /// owner's browser from a revoked computer.
+    #[test]
+    fn a_recall_is_explained_without_saying_who() {
+        assert_eq!(LocalEndReason::Recalled.explain(), "it was called home");
+        assert!(!LocalEndReason::Recalled.explain().contains("you"));
     }
 
     #[test]

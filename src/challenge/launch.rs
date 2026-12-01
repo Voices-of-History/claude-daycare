@@ -454,6 +454,15 @@ pub fn run_session(run: SessionRun<'_>, out: Out) -> Result<()> {
     Ok(())
 }
 
+/// What to answer when Claude Code asks whether to trust the challenge folder.
+/// Its own prompt highlights "No, exit", and that answer ends the session
+/// before the work starts. Used by this banner, `--print`'s notes and
+/// `quickstart`'s window steps. The site's setup prompt prints the same
+/// sentence, byte for byte (`CLAUDE_TRUST_STEP` on the platform); change both
+/// together.
+pub const CLAUDE_TRUST_STEP: &str = "If Claude Code asks whether you trust this folder, choose \
+     \"Yes, I trust this folder\" (the highlighted \"No, exit\" ends the session).";
+
 /// The three steps, said just before the agent starts. Claude Code and Codex
 /// start on the brief by themselves (`exclusion::OPENING_MESSAGE`); OpenCode
 /// is told to. Because they start by themselves, their checks (printed above
@@ -463,7 +472,9 @@ pub fn run_session(run: SessionRun<'_>, out: Out) -> Result<()> {
 /// `challenge submit` follows in the same window; run anywhere else, the
 /// owner runs it, so step 3 says how: with `--full` when `submit_full` (a
 /// practice challenge kept whole by `--full`), or submit would skip the
-/// questions and the readings.
+/// questions and the readings. Claude Code's step 1 says which answer to its
+/// trust question keeps the session going (`CLAUDE_TRUST_STEP`); Codex keeps
+/// the general sentence.
 pub fn what_happens_now(
     client: Client,
     product: &str,
@@ -472,18 +483,24 @@ pub fn what_happens_now(
     shape: RunShape,
     submit_full: bool,
 ) -> Vec<String> {
+    let done = match shape {
+        RunShape::Full => "  2. When it says it is done, make the checks above, then type /exit.",
+        RunShape::Practice => "  2. When it says it is done, type /exit.",
+    };
     let (first, second) = match client {
-        Client::Claude | Client::Codex => (
+        Client::Claude => (
+            format!(
+                "  1. {product} starts below and begins the challenge by itself. \
+                 {CLAUDE_TRUST_STEP} If it asks to run a command, answer it."
+            ),
+            done,
+        ),
+        Client::Codex => (
             format!(
                 "  1. {product} starts below and begins the challenge by itself. If it asks to \
                  trust this folder or to run a command, answer it."
             ),
-            match shape {
-                RunShape::Full => {
-                    "  2. When it says it is done, make the checks above, then type /exit."
-                }
-                RunShape::Practice => "  2. When it says it is done, type /exit.",
-            },
+            done,
         ),
         Client::Opencode => (
             "  1. OpenCode starts below. Tell it: Read BRIEF.md and do the challenge.".to_string(),
@@ -578,8 +595,10 @@ mod tests {
             [
                 "",
                 "What happens now:",
-                "  1. Claude Code starts below and begins the challenge by itself. If it asks to \
-                 trust this folder or to run a command, answer it.",
+                "  1. Claude Code starts below and begins the challenge by itself. If Claude \
+                 Code asks whether you trust this folder, choose \"Yes, I trust this folder\" \
+                 (the highlighted \"No, exit\" ends the session). If it asks to run a command, \
+                 answer it.",
                 "  2. When it says it is done, make the checks above, then type /exit.",
                 "  3. This window then lists the files it would send. Type yes to send them, \
                  unless a check above showed something you did not approve.",
@@ -587,8 +606,17 @@ mod tests {
                 "",
             ]
         );
+        // Codex's own trust question is not Claude Code's: it keeps the
+        // general sentence.
         let codex = what_happens_now(Client::Codex, "Codex", "c-1", true, RunShape::Full, false);
-        assert!(codex[2].starts_with("  1. Codex starts below and begins the challenge by itself."));
+        assert_eq!(
+            codex[2],
+            "  1. Codex starts below and begins the challenge by itself. If it asks to trust \
+             this folder or to run a command, answer it."
+        );
+        assert!(!codex
+            .iter()
+            .any(|line| line.contains("Yes, I trust this folder")));
         assert_eq!(codex[3], window[3]);
         let opencode = what_happens_now(
             Client::Opencode,
@@ -621,6 +649,19 @@ mod tests {
                 crate::hints::runner()
             )
         );
+    }
+
+    /// The trust sentence, as one literal. The site's setup prompt prints
+    /// the same bytes (`CLAUDE_TRUST_STEP` on the platform, pinned by its own
+    /// test there); nothing can compare across the two repos, so each holds
+    /// the literal. Straight quotes, so both match.
+    #[test]
+    fn the_claude_trust_step_is_the_sentence_the_site_prints() {
+        assert_eq!(
+            CLAUDE_TRUST_STEP,
+            r#"If Claude Code asks whether you trust this folder, choose "Yes, I trust this folder" (the highlighted "No, exit" ends the session)."#
+        );
+        assert!(CLAUDE_TRUST_STEP.is_ascii());
     }
 
     /// Claude Code and Codex start on the brief by themselves, so no check

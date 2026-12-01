@@ -603,8 +603,10 @@ fn a_human_start_says_what_to_check_and_where_the_readings_are() {
             "Before you send anything, check Claude Code yourself:",
             "Usage reading before the session:",
             "\nWhat happens now:\n",
-            "  1. Claude Code starts below and begins the challenge by itself. If it asks to \
-             trust this folder or to run a command, answer it.\n",
+            "  1. Claude Code starts below and begins the challenge by itself. If Claude Code \
+             asks whether you trust this folder, choose \"Yes, I trust this folder\" (the \
+             highlighted \"No, exit\" ends the session). If it asks to run a command, answer \
+             it.\n",
             "  2. When it says it is done, make the checks above, then type /exit.\n",
             " challenge submit c-1: it lists the files it would send. Type yes to send them, \
              unless a check above showed something you did not approve.\n",

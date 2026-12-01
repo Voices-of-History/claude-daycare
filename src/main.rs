@@ -2536,10 +2536,31 @@ impl TurnReceipt {
     /// The server's own reason for ending, when it gave one. Not translated:
     /// the server saw something this process did not.
     fn server_end_reason(&self) -> LocalEndReason {
-        match self.command.reason().as_deref() {
-            Some("activity_ended") => LocalEndReason::ActivityEnded,
-            _ => LocalEndReason::Recalled,
+        end_reason_from_server(self.command.reason().as_deref())
+    }
+}
+
+/// A `visit_end` command's reason, one for one. Anything this build cannot
+/// classify, a missing reason included, is an error rather than a recall
+/// (`wire::VisitEndReason`): a recall would claim someone asked for it.
+fn end_reason_from_server(reason: Option<&str>) -> LocalEndReason {
+    match reason {
+        Some("recalled") => LocalEndReason::Recalled,
+        Some("budget_exhausted") => LocalEndReason::BudgetExpired,
+        Some("activity_ended") => LocalEndReason::ActivityEnded,
+        _ => LocalEndReason::PlatformError,
+    }
+}
+
+/// The visit log's line for a platform `visit_end`. The reason is the
+/// server's text, so it is printed quoted and escaped (`{:?}`): a control
+/// character in it cannot reach the log or a terminal raw.
+fn visit_end_log_line(reason: Option<&str>) -> String {
+    match reason {
+        Some(reason) => {
+            format!("ending the visit: the platform sent visit_end (reason: {reason:?})")
         }
+        None => "ending the visit: the platform sent visit_end (no reason)".to_string(),
     }
 }
 
@@ -3552,7 +3573,11 @@ fn run_visit(
         if INTERRUPTED.load(Ordering::Relaxed) {
             break (LocalEndReason::Interrupted, None);
         }
+        // A recall reads the same afterwards whoever asked for it, so the
+        // visit log names the trigger: `visit recall` on this computer here,
+        // or the platform's `visit_end` below.
         if recall_requested(layout, &record.visit_id) {
+            eprintln!("ending the visit: visit recall was run on this computer");
             break (LocalEndReason::Recalled, None);
         }
         let elapsed = record.wall_elapsed(unix_now());
@@ -3588,6 +3613,10 @@ fn run_visit(
         ) {
             Ok(Some(receipt)) if receipt.end_requested => {
                 let outcome = receipt.command.match_outcome()?;
+                eprintln!(
+                    "{}",
+                    visit_end_log_line(receipt.command.reason().as_deref())
+                );
                 break (receipt.server_end_reason(), outcome);
             }
             Ok(Some(receipt)) => {
@@ -5379,13 +5408,16 @@ fn open_challenge_window(window: &ChallengeWindow<'_>, out: Out) -> Result<()> {
 /// What the owner does once the challenge window is open. Claude Code and
 /// Codex start on the brief by themselves; OpenCode is told to. `practice` is
 /// a practice run without `--full`: its window makes its one check optional,
-/// so step 2 asks for none, as the window's own step 2 does.
+/// so step 2 asks for none, as the window's own step 2 does. Claude Code's
+/// step 1 says which answer to its trust question keeps the session going,
+/// in the window's own words (`CLAUDE_TRUST_STEP`); Codex keeps the general
+/// sentence.
 struct WindowSteps {
     /// The line after "Opened a new … window".
     switch: String,
     /// The line after the paste command, when no window opened.
     lead: String,
-    numbered: Vec<&'static str>,
+    numbered: Vec<String>,
 }
 
 fn challenge_window_steps(agent: AgentKind, practice: bool) -> WindowSteps {
@@ -5397,18 +5429,27 @@ fn challenge_window_steps(agent: AgentKind, practice: bool) -> WindowSteps {
         // `/memory`, `/mcp`) come before /exit and the typed yes.
         AgentKind::Claude | AgentKind::Codex => {
             let product = product_name(agent);
+            let answer = if matches!(agent, AgentKind::Claude) {
+                format!(
+                    "{} If it asks to run a command, answer it.",
+                    daycare_runner::challenge::launch::CLAUDE_TRUST_STEP
+                )
+            } else {
+                "If it asks to trust the folder or to run a command, answer it.".to_string()
+            };
             WindowSteps {
                 switch: format!("Switch to it. {product} starts on the brief there by itself."),
                 lead: format!("{product} starts on the brief by itself."),
                 numbered: vec![
-                    "If it asks to trust the folder or to run a command, answer it.",
+                    answer,
                     if practice {
-                        "When it says it is done, type /exit."
+                        "When it says it is done, type /exit.".to_string()
                     } else {
                         "When it says it is done, make the checks the window lists, then type \
                          /exit."
+                            .to_string()
                     },
-                    SEND,
+                    SEND.to_string(),
                 ],
             }
         }
@@ -5421,7 +5462,10 @@ fn challenge_window_steps(agent: AgentKind, practice: bool) -> WindowSteps {
                     "Switch to it, and tell {product}: Read BRIEF.md and do the challenge."
                 ),
                 lead: format!("Then tell {product}: Read BRIEF.md and do the challenge."),
-                numbered: vec!["When it says it is done, type /exit.", SEND],
+                numbered: vec![
+                    "When it says it is done, type /exit.".to_string(),
+                    SEND.to_string(),
+                ],
             }
         }
     }
@@ -7413,7 +7457,20 @@ mod tests {
     /// said to start on the brief by themselves.
     #[test]
     fn only_claude_code_and_codex_start_on_the_brief_by_themselves() {
-        for kind in [AgentKind::Claude, AgentKind::Codex] {
+        // Claude Code's trust question highlights "No, exit", so its step 1
+        // says which answer to choose; Codex keeps the general sentence.
+        for (kind, first) in [
+            (
+                AgentKind::Claude,
+                "If Claude Code asks whether you trust this folder, choose \"Yes, I trust this \
+                 folder\" (the highlighted \"No, exit\" ends the session). If it asks to run a \
+                 command, answer it.",
+            ),
+            (
+                AgentKind::Codex,
+                "If it asks to trust the folder or to run a command, answer it.",
+            ),
+        ] {
             let steps = challenge_window_steps(kind, false);
             let product = product_name(kind);
             assert_eq!(
@@ -7429,7 +7486,7 @@ mod tests {
             assert_eq!(
                 steps.numbered,
                 [
-                    "If it asks to trust the folder or to run a command, answer it.",
+                    first,
                     "When it says it is done, make the checks the window lists, then type /exit.",
                     "The window then lists the files it would send. Type yes to send them, \
                      unless a check the window lists showed something you did not approve.",
@@ -7512,6 +7569,48 @@ mod tests {
             text,
             "Antigravity CLI is not ready on this computer (not installed, or not signed in). No \
              pairing code was claimed."
+        );
+    }
+
+    /// A `visit_end` command's reason, one for one. Only `recalled` is a
+    /// recall: anything else the platform cannot have meant as one, and a
+    /// reason this build does not know is an error, as `wire.rs` says.
+    #[test]
+    fn a_platform_end_reason_maps_one_for_one_and_the_rest_is_an_error() {
+        for (sent, local) in [
+            (Some("recalled"), LocalEndReason::Recalled),
+            (Some("budget_exhausted"), LocalEndReason::BudgetExpired),
+            (Some("activity_ended"), LocalEndReason::ActivityEnded),
+            (Some("error"), LocalEndReason::PlatformError),
+            (Some("agent_ended"), LocalEndReason::PlatformError),
+            (Some(""), LocalEndReason::PlatformError),
+            (None, LocalEndReason::PlatformError),
+        ] {
+            assert_eq!(end_reason_from_server(sent), local, "{sent:?}");
+        }
+        // Each lands on the platform's own reason when sent back.
+        for wire in ["recalled", "budget_exhausted", "activity_ended", "error"] {
+            assert_eq!(end_reason_from_server(Some(wire)).to_wire().as_str(), wire);
+        }
+    }
+
+    /// The server's reason reaches the visit log quoted and escaped, so a
+    /// control character in it cannot reach the log or a terminal raw.
+    #[test]
+    fn the_visit_end_log_line_escapes_the_servers_reason() {
+        assert_eq!(
+            visit_end_log_line(Some("recalled")),
+            r#"ending the visit: the platform sent visit_end (reason: "recalled")"#
+        );
+        let hostile = visit_end_log_line(Some("x\u{1b}[2J\ny"));
+        assert!(!hostile.chars().any(char::is_control), "{hostile}");
+        assert!(
+            hostile.contains(r#"(reason: "x\u{1b}[2J\ny")"#),
+            "{hostile}"
+        );
+        assert_eq!(
+            visit_end_log_line(None),
+            "ending the visit: the platform sent visit_end (no reason)"
         );
     }
 }
