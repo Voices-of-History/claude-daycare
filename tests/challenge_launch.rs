@@ -1,6 +1,6 @@
 //! `challenge start` without `--print`: the interactive launch (N9), Codex
 //! verification (N10), meter readings (N11), the session marker on the
-//! remaining commands (N13), and the separate Codex home opt-in.
+//! remaining commands (N13), and the separate Codex home default.
 //!
 //! The shipped binary runs against a mock platform, a fake HOME, and
 //! recording fakes of `claude` and `codex`. No network, no keychain, no model,
@@ -714,9 +714,11 @@ fn an_interactive_codex_start_proves_its_prompt_then_launches_and_records_a_fail
             "DAYCARE-CHALLENGE-PROBE"
         ]
     );
-    assert!(launch_args
-        .windows(2)
-        .any(|w| w == ["-c", "mcp_servers.search.enabled=false"]));
+    // The unapproved server is absent from the isolated home, rather than
+    // being inherited and disabled with a command-line override.
+    let codex_home = PathBuf::from(result["codex_home"].as_str().unwrap());
+    let config = std::fs::read_to_string(codex_home.join("config.toml")).unwrap();
+    assert!(!config.contains("mcp_servers.search"), "{config}");
     assert_clean_env(
         &env_file(&machine.recorded("prompt.env").unwrap()),
         "the prompt check",
@@ -748,9 +750,10 @@ fn an_interactive_codex_start_proves_its_prompt_then_launches_and_records_a_fail
     let env = env_file(&machine.recorded("call.env").unwrap());
     assert_clean_env(&env, "the Codex session");
     assert!(!env.contains_key("OPENAI_API_KEY"));
-    assert!(
-        !env.contains_key("CODEX_HOME"),
-        "no opt-in, so the owner's own home"
+    assert_eq!(
+        env.get("CODEX_HOME").map(String::as_str),
+        codex_home.to_str(),
+        "normal starts isolate Codex memory without an opt-in"
     );
     assert_eq!(
         PathBuf::from(machine.recorded("call.cwd").unwrap().trim()),
@@ -874,14 +877,15 @@ fn a_separate_codex_home_holds_only_approved_parts_and_hands_the_login_back() {
         ("FAKE_CODEX_REFRESH", "1"),
     ];
 
-    // Without the opt-in, the unapproved global AGENTS.md still refuses,
-    // before any request, and the refusal names the opt-in.
+    // Print-only cannot manage the isolated login's lifecycle. It still
+    // refuses unapproved global memory before any request.
     let refused = machine.run_with(
         &env,
         &[
             "challenge",
             "start",
             "c-1",
+            "--print",
             "--agent",
             "codex",
             "--codex-bin",
@@ -939,7 +943,6 @@ fn a_separate_codex_home_holds_only_approved_parts_and_hands_the_login_back() {
             "c-1",
             "--agent",
             "codex",
-            "--separate-codex-home",
             "--codex-bin",
             &codex_bin,
             "--json",
