@@ -97,7 +97,10 @@ on_exit() {
       draft_delete_hint "$DRAFT_ID"
     elif ids="$(gh api --paginate "repos/$REPO/releases?per_page=100" \
       --jq ".[] | select(.tag_name == \"runner-$STAGE_ID\" and .draft) | .id" 2>/dev/null)"; then
-      [ -n "$ids" ] || say "no draft for runner-$STAGE_ID was left; run the workflow again."
+      # The list can lag a fresh draft; ask for the tag directly as well.
+      [ -n "$ids" ] || ids="$(gh release view "runner-$STAGE_ID" --repo "$REPO" \
+        --json databaseId,isDraft --jq 'select(.isDraft) | .databaseId' 2>/dev/null || true)"
+      [ -n "$ids" ] || say "no draft for runner-$STAGE_ID was found; check the releases page before running the workflow again."
       for id in $ids; do draft_delete_hint "$id"; done
     else
       say "could not check for a draft left for runner-$STAGE_ID; running the workflow again refuses one and prints the command that deletes it."
@@ -513,9 +516,22 @@ This release only serves bytes: the current release is whatever $POINTER names, 
   STAGE=creating
   "${create[@]}" >&2
 
-  rid="$(gh api --paginate "repos/$REPO/releases?per_page=100" \
-    --jq ".[] | select(.tag_name == \"runner-$id\") | [.id, .draft] | @tsv")" ||
-    die "could not find the draft just created"
+  # Find the draft just created. Ask for the tag directly first: the releases
+  # list can lag a fresh draft (on 2026-12-02 two runs in a row listed nothing
+  # for over a minute after the create, while a lookup by tag found it at
+  # once). Fall back to the list, and keep trying for up to a minute.
+  rid=""
+  for _ in $(seq 1 12); do
+    rid="$(gh release view "runner-$id" --repo "$REPO" --json databaseId,isDraft \
+      --jq '"\(.databaseId)\t\(.isDraft)"' 2>/dev/null || true)"
+    [ -n "$rid" ] && break
+    rid="$(gh api --paginate "repos/$REPO/releases?per_page=100" \
+      --jq ".[] | select(.tag_name == \"runner-$id\") | [.id, .draft] | @tsv")" ||
+      die "could not list releases to find the draft just created"
+    [ -n "$rid" ] && break
+    sleep 5
+  done
+  [ -n "$rid" ] || die "the draft just created for runner-$id did not appear in the releases list within a minute"
   [ "$(grep -c . <<<"$rid")" -eq 1 ] || die "expected one release for runner-$id, found: $rid"
   IFS=$'\t' read -r rid draft <<<"$rid"
   [[ $rid =~ ^[0-9]+$ ]] || die "the release just created has no numeric id"
