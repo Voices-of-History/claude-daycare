@@ -903,6 +903,72 @@ fn a_second_new_code_on_a_connected_computer_connects_a_second_agent() {
     );
 }
 
+/// Pairing a second bot must pin that bot through launch and retries, even
+/// when its display name matches the older general identity.
+#[test]
+fn quickstart_pins_the_latest_connection_instead_of_the_general_identity() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let claims = AtomicUsize::new(0);
+    let m = Machine::with_platform(move |request| {
+        if request.path.ends_with("/pair/claim") {
+            return match claims.fetch_add(1, Ordering::SeqCst) {
+                0 => Response::json(200, CLAIM),
+                1 => Response::json(
+                    200,
+                    r#"{"device_token":"second-device","device_id":"device-2","actor_id":"actor-2","actor_name":"Pip","mcp_path":"/api/daycare/mcp"}"#,
+                ),
+                _ => Response::json(404, r#"{"error":"Pairing code not found"}"#),
+            };
+        }
+        // Challenge lookup and saved-connection validation must use the
+        // newly paired identity's credential, never the first bot's token.
+        if request.authorization() != Some("Bearer second-device") {
+            return Response::json(401, r#"{"error":"wrong identity"}"#);
+        }
+        Response::json(
+            200,
+            r#"{"challenges":[{"id":"practice-1","practice":true,"state":"open"}]}"#,
+        )
+    });
+    m.agent("codex", true);
+    assert!(m
+        .quickstart(&["--code", "first-code", "--agent", "codex", "--no-start"])
+        .status
+        .success());
+    fs::write(
+        m.root.join(".codex/AGENTS.md"),
+        "Unapproved personal memory",
+    )
+    .unwrap();
+    for extra in [
+        vec!["--code", "second-code"],
+        vec![],
+        vec!["--code", "second-code"],
+    ] {
+        let out = m
+            .command()
+            .env("DAYCARE_NO_NEW_WINDOW", "1")
+            .args([
+                "quickstart",
+                "--url",
+                &m.platform.base_url,
+                "--agent",
+                "codex",
+                "--json",
+            ])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let command = value["command"].as_str().unwrap();
+        assert!(command.contains("'--identity-id' 'actor-2'"), "{command}");
+        assert!(command.contains("'--separate-codex-home'"), "{command}");
+        assert!(!command.contains("actor-1"), "{command}");
+        assert!(!text(&out).contains("second-device"));
+    }
+}
+
 /// A saved connection the platform no longer accepts is not called
 /// connected: the re-run fails with the way back, on the platform it uses.
 #[test]

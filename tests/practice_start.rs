@@ -415,6 +415,7 @@ const FULL_CODEX_BY_HAND: &str = r#"Set up Signup Rescue in {ROOT}/c-1.
 0 approved item(s) brought in; 0 left out.
 Checked: Codex's rendered prompt holds nothing you did not approve (codex debug prompt-input).
 Checked: the AGENTS.md text in the prompt is this folder's AGENTS.md, written by Daycare.
+Checked: Codex runs with its own Codex home, {SCRATCH}/daycare-state/challenges/c-1/codex-home, which holds only what you approved.
 Before you send anything, check Codex yourself:
 - Before you type /exit, run /mcp in Codex. Only the MCP servers you approved should be there; if anything else is, do not type yes when you are asked to send the files.
 - Only output/ is ever uploaded, and only after you type yes.
@@ -442,7 +443,7 @@ Put what you want to submit in {ROOT}/c-1/output. Only output/ is ever uploaded,
 "#;
 
 #[test]
-fn a_dated_codex_challenge_prints_exactly_what_it_did_before() {
+fn a_dated_codex_challenge_reports_its_default_isolated_home() {
     let machine = Machine::new("practice-full-codex");
     machine.codex_login();
     let platform = platform();

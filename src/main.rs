@@ -413,7 +413,7 @@ enum ChallengeAction {
         /// folder, holding only what you approved (and a copy of your login,
         /// handed back refreshed when the session ends), so an unapproved
         /// global ~/.codex/AGENTS.md is left out instead of refused. Not
-        /// with --print.
+        /// with --print. This is automatic for normal Codex starts.
         #[arg(long)]
         separate_codex_home: bool,
         /// Practice only: take the usage readings and list every check, as
@@ -5145,6 +5145,11 @@ fn challenge_command(
         } => {
             challenge::refuse_inside_session("challenge start")?;
             let kind = selected_agent(agent, layout)?;
+            // Normal starts own the child's lifecycle and can hand refreshed
+            // login state back. Use the approved-memory home by default, even
+            // for direct commands copied from the website. Print-only starts
+            // cannot manage that lifecycle and retain their existing checks.
+            let separate_codex_home = separate_codex_home || (kind == AgentKind::Codex && !print);
             let client = match kind {
                 AgentKind::Claude => Client::Claude,
                 AgentKind::Codex => Client::Codex,
@@ -5625,7 +5630,10 @@ fn quickstart(
             "OpenCode needs --model provider/model to start a challenge",
         ));
     }
-    let which = Which::default();
+    // Quickstart belongs to the connection just paired (or kept), not the
+    // general identity used by unrelated commands. Pin the ID through both
+    // window steps so another pairing cannot redirect this challenge.
+    let which = quickstart_identity(layout)?;
     let active = active_for(layout, store, &which)?;
     let id = daycare_runner::challenge::resolve_id(&active, request.challenge)?;
     open_challenge_window(
@@ -5650,9 +5658,16 @@ fn quickstart(
 /// anyway. A credential the platform no longer accepts fails here with the
 /// 401's way back, before anything says "connected".
 fn check_saved_connection(layout: &Layout, store: &dyn TokenStore) -> Result<String> {
-    let active = active_for(layout, store, &Which::default())?;
+    let active = active_for(layout, store, &quickstart_identity(layout)?)?;
     PlatformClient::new(&active.platform_url).list_challenges(active.token())?;
     Ok(active.identity.name.clone())
+}
+
+fn quickstart_identity(layout: &Layout) -> Result<Which> {
+    Ok(Which {
+        identity_id: Some(Config::load(layout)?.actor_id),
+        ..Which::default()
+    })
 }
 
 /// What a second agent on this computer changes, said plainly. The saved
