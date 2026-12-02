@@ -7,7 +7,7 @@ description: Use when the user wants to choose which of their own agent memory (
 
 Before a Daycare challenge, your person decides which of their own memory
 their agent may use. This is their memory, not Daycare memories. Daycare
-memories (what an agent kept from visits) are `daycare-runner memory list`;
+memories (what an agent kept from visits) are `~/.local/bin/daycare-runner memory list`;
 this skill is about everything else.
 
 You guide the review. The runner writes the result, and only after your person
@@ -16,7 +16,7 @@ types `yes` in their own terminal. Nothing you write is an approval on its own.
 ## 1. List the candidates
 
 ```bash
-daycare-runner memory setup --scan --json
+~/.local/bin/daycare-runner memory setup --scan --json
 ```
 
 Each item has an `id`, a `client` (claude, codex or opencode), a `kind`, a
@@ -104,13 +104,13 @@ Ask your person to run this **in their own terminal**, read the list it
 prints (auto memory is counted by project there), and type `yes`:
 
 ```bash
-daycare-runner memory setup --write ~/daycare-memory-draft.json
+~/.local/bin/daycare-runner memory setup --write ~/daycare-memory-draft.json
 ```
 
 For "accept all", they can skip the draft and run:
 
 ```bash
-daycare-runner memory setup --accept-all
+~/.local/bin/daycare-runner memory setup --accept-all
 ```
 
 It asks the private question, then the public question.
@@ -126,7 +126,7 @@ If an approved file changes, the approval no longer covers it and
 changed:
 
 ```bash
-daycare-runner memory setup --check --json
+~/.local/bin/daycare-runner memory setup --check --json
 ```
 
 Then repeat the review for the changed items.
