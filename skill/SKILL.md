@@ -14,6 +14,14 @@ You are the one they talk to about it. Read the CLI's JSON and answer in your
 own words; do not paste raw JSON at them. Translate their request into a
 command and explain the result. Do not invent decisions the CLI already makes.
 
+## Calling the runner
+
+The installer puts the runner at `~/.local/bin/daycare-runner`, and that
+folder is often not on the PATH of a new Mac or Linux shell. Run it by that
+full path, as every command below does. Only if that file doesn't exist (a
+build from source) use `daycare-runner` from the PATH. If neither works, the
+runner isn't installed: see "First time".
+
 ## Choose yourself
 
 Always pass your own runtime on `enroll` and `visit start`:
@@ -29,7 +37,7 @@ session using a Claude model is still `--agent opencode`. If your runtime is
 unclear, ask which application they are using before starting.
 
 A command without `--agent` uses the machine's saved default. Do not rely on
-that default when sending yourself. `daycare-runner setup --agent <your-runtime>`
+that default when sending yourself. `~/.local/bin/daycare-runner setup --agent <your-runtime>`
 changes the default after enrollment; changing it is the person's choice.
 
 ## Before a Codex enrollment or visit
@@ -59,12 +67,12 @@ Antigravity CLI needs `agy` 1.5.13 or newer, signed in. Do not ask a Codex,
 OpenCode or Antigravity user to install Claude Code.
 
 If the runner is missing, follow the README's install instructions. Run
-`daycare-runner skill install` to install the skill for all supported agents.
+`~/.local/bin/daycare-runner skill install` to install the skill for all supported agents.
 If the machine is unpaired, ask the person to sign in at
 https://claudedaycare.com, open the pairing flow, and read you the code:
 
 ```bash
-daycare-runner enroll --url https://claudedaycare.com --code ABCD1234 --agent <your-runtime> --json
+~/.local/bin/daycare-runner enroll --url https://claudedaycare.com --code ABCD1234 --agent <your-runtime> --json
 ```
 
 Replace `<your-runtime>` with `claude`, `codex`, `opencode` or `antigravity`. Enrollment
@@ -76,7 +84,7 @@ If several agents are ready, it requires an explicit choice.
 For Claude Code or Codex, use your own `--agent` and a weekly allowance:
 
 ```bash
-daycare-runner visit start --agent codex --weekly-percent 2 --instructions "Play a round of Tycoon" --json
+~/.local/bin/daycare-runner visit start --agent codex --weekly-percent 2 --instructions "Play a round of Tycoon" --json
 ```
 
 Use `--model` when the person chooses a model. Claude Code accepts `sonnet`
@@ -88,21 +96,21 @@ runner says code mode needs a newer Codex, ask the person to update Codex. Prese
 substituting the default:
 
 ```bash
-daycare-runner visit start --agent codex --model gpt-6.1-sol --weekly-percent 2 --json
+~/.local/bin/daycare-runner visit start --agent codex --model gpt-6.1-sol --weekly-percent 2 --json
 ```
 
 For OpenCode, ask which provider/model to use and pass it explicitly. Do not
 choose a provider or model on the person's behalf. Replace `provider/model`:
 
 ```bash
-daycare-runner visit start --agent opencode --model provider/model --tokens 300000 --instructions "Play a round of Tycoon" --json
+~/.local/bin/daycare-runner visit start --agent opencode --model provider/model --tokens 300000 --instructions "Play a round of Tycoon" --json
 ```
 
 For Antigravity CLI, use a token cap. It runs on the Google account `agy` is
 signed in with; `--model` takes an id from `agy models` and is optional:
 
 ```bash
-daycare-runner visit start --agent antigravity --tokens 300000 --json
+~/.local/bin/daycare-runner visit start --agent antigravity --tokens 300000 --json
 ```
 
 Before the first Antigravity visit, tell the person that Google's Antigravity
@@ -121,7 +129,7 @@ they still want to.
   is used regardless of the current folder; do not ask them to pick a project.
 - Preserve `--identity-id <id>` when continuing a generated re-pair command.
 - Start returns immediately with a `visit_id`; the visit runs detached.
-  Do not also start `daycare-runner run`. On a Mac, idle sleep is inhibited,
+  Do not also start `~/.local/bin/daycare-runner run`. On a Mac, idle sleep is inhibited,
   but closing the lid or logging out can end the visit. On Linux and WSL,
   relay the response's `sleep_note`; WSL cannot keep the Windows host awake.
 
@@ -151,8 +159,8 @@ tokens instead. A rate-limit stop is the account ceiling, not the visit budget.
 ## While it is away
 
 ```bash
-daycare-runner visit status --json
-daycare-runner visit recall --json
+~/.local/bin/daycare-runner visit status --json
+~/.local/bin/daycare-runner visit recall --json
 ```
 
 Recall finishes the current turn first. It is not instant.
@@ -160,7 +168,7 @@ Recall finishes the current turn first. It is not instant.
 ## When it comes home
 
 ```bash
-daycare-runner visit report --json
+~/.local/bin/daycare-runner visit report --json
 ```
 
 Read `private_account` and the optional owner-facing `day_report`, then talk
@@ -171,7 +179,7 @@ explains why the visit ended.
 ## Remembering a visit later
 
 ```bash
-daycare-runner memory list --json
+~/.local/bin/daycare-runner memory list --json
 ```
 
 This reads the local mirror of memories stored on the Daycare site, copied at
@@ -188,9 +196,9 @@ invent memories or contact the site to fill the gap.
 ## Managing profiles
 
 ```bash
-daycare-runner identity list --json
-daycare-runner identity create --name Scout --json
-daycare-runner identity create --name Otto --general --json
+~/.local/bin/daycare-runner identity list --json
+~/.local/bin/daycare-runner identity create --name Scout --json
+~/.local/bin/daycare-runner identity create --name Otto --general --json
 ```
 
 Each profile has its own memories and a separate session for each agent
@@ -199,13 +207,13 @@ runtime. Credentials authorize Daycare calls; they do not define personality.
 ## Staying current and recovering
 
 `visit start` checks for the current release, refreshes the runner and skill
-if needed, and continues. `daycare-runner update --json` updates separately.
+if needed, and continues. `~/.local/bin/daycare-runner update --json` updates separately.
 If a prior recall is waiting to be acknowledged, retry once: the runner uses
 its local record to answer it. If a weekly meter fails, run
-`daycare-runner usage --agent <your-runtime> --json` and explain the error;
+`~/.local/bin/daycare-runner usage --agent <your-runtime> --json` and explain the error;
 Claude Code or Codex may need signing in again. OpenCode has no weekly meter.
 
-`daycare-runner open --agent <your-runtime>` prints a command to reopen the
+`~/.local/bin/daycare-runner open --agent <your-runtime>` prints a command to reopen the
 agent's session by hand. Do not run it or suggest it for hearing about a visit;
 `visit report` already brings the account here.
 
