@@ -6,8 +6,12 @@
 //! read the release pointer, download, check the pinned sha256, and rename the
 //! new build over this one.
 //!
-//! Trust is the installer's: HTTPS plus a sha256 pinned by the same origin.
-//! The pointer is `releases/current.json`:
+//! Trust is the installer's: the platform, over HTTPS, names the release and
+//! pins each binary's sha256. The bytes may come from another HTTPS host (the
+//! binaries are served from this repo's GitHub Releases, which redirect once to
+//! their asset host); they are trusted because they hash to the platform's pin,
+//! not because of where they came from. A fetch whose URL is HTTPS stays HTTPS
+//! on every redirect hop (see `agent`). The pointer is `releases/current.json`:
 //!
 //! ```json
 //! {"release": "<id>", "targets": {"aarch64-apple-darwin": {"url": "...", "sha256": "..."}}}
@@ -127,8 +131,7 @@ pub fn update(
             "will not update over plain HTTP from {base_url}; the platform URL must be HTTPS"
         )));
     }
-    let agent = agent();
-    let pointer = fetch_pointer(&agent, base_url, &release_target(TARGET))?;
+    let pointer = fetch_pointer(base_url, &release_target(TARGET))?;
     if pointer.release == mine {
         return Ok(Outcome::Current {
             release: pointer.release,
@@ -139,7 +142,7 @@ pub fn update(
         "Updating daycare-runner {mine} -> {}...",
         pointer.release
     ));
-    let bytes = download(&agent, &pointer.url)?;
+    let bytes = download(&pointer.url)?;
     let actual = sha256_hex(&bytes);
     if actual != pointer.sha256 {
         return Err(Error::new(format!(
@@ -166,17 +169,39 @@ pub fn is_update_required(error: &Error) -> bool {
     error.http_status() == Some(426) || error.message().contains("HTTP 426")
 }
 
-fn agent() -> ureq::Agent {
+/// Whether a fetch of `url` must stay on HTTPS for every hop. Only plain-HTTP
+/// loopback URLs (tests, a local platform) get past `https_or_loopback`
+/// without it.
+fn strict_for(url: &str) -> bool {
+    url.starts_with("https://")
+}
+
+/// The agent for one fetch. With `strict`, ureq refuses any request that is
+/// not HTTPS before it connects: ureq 2.12.1 checks `https_only` in
+/// `connect_socket` (`src/unit.rs:351`), which runs for the first request and
+/// again for every redirect hop (the loop in `connect`, `unit.rs:161-162`), so
+/// an `https://` URL that redirects to `http://` fails instead of following.
+/// GitHub Releases answers an asset URL with one HTTPS redirect. Five is
+/// ureq's default, set here so the limit is visible: a fetch makes at most
+/// five requests and fails if the fifth answer is still a redirect.
+fn agent(strict: bool) -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
         .timeout(Duration::from_secs(120))
         .user_agent(concat!("daycare-runner/", env!("CARGO_PKG_VERSION")))
+        .https_only(strict)
+        .redirects(5)
         .build()
 }
 
-fn fetch_pointer(agent: &ureq::Agent, base_url: &str, target: &str) -> Result<ReleasePointer> {
+/// A GET of `url` on an agent strict or not as `url` requires.
+fn get(url: &str) -> ureq::Request {
+    agent(strict_for(url)).get(url)
+}
+
+fn fetch_pointer(base_url: &str, target: &str) -> Result<ReleasePointer> {
     let json_url = format!("{base_url}/releases/current.json");
-    let pointer = match agent.get(&json_url).call() {
+    let pointer = match get(&json_url).call() {
         Ok(response) => {
             let text = response.into_string()?;
             serde_json::from_str::<ReleaseManifest>(&text)
@@ -187,8 +212,7 @@ fn fetch_pointer(agent: &ureq::Agent, base_url: &str, target: &str) -> Result<Re
         }
         Err(ureq::Error::Status(404, _)) if target == LEGACY_INSTALLER_TARGET => {
             let script_url = format!("{base_url}/install.sh");
-            let script = agent
-                .get(&script_url)
+            let script = get(&script_url)
                 .call()
                 .map_err(|error| {
                     Error::transport(format!("could not fetch {script_url}: {error}"))
@@ -295,11 +319,12 @@ pub fn require_https_or_loopback(url: &str, what: &str) -> Result<()> {
     )))
 }
 
-fn download(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>> {
-    let response = agent
-        .get(url)
-        .call()
-        .map_err(|error| Error::transport(format!("could not download {url}: {error}")))?;
+fn download(url: &str) -> Result<Vec<u8>> {
+    let response = get(url).call().map_err(|error| {
+        Error::transport(format!(
+            "could not download {url}: {error}. Nothing was replaced."
+        ))
+    })?;
     let mut bytes = Vec::new();
     response
         .into_reader()
@@ -543,6 +568,61 @@ mod tests {
         .unwrap();
         assert_eq!(outcome, Outcome::DevBuild);
         assert!(notes.is_empty());
+    }
+
+    #[test]
+    fn https_urls_get_a_strict_agent_and_loopback_http_does_not() {
+        for strict in [
+            "https://claudedaycare.com/releases/current.json",
+            "https://claudedaycare.com/install.sh",
+            "https://github.com/Voices-of-History/claude-daycare/releases/download/runner-523d4acac/daycare-runner-aarch64-apple-darwin",
+        ] {
+            assert!(strict_for(strict), "{strict}");
+        }
+        for loose in [
+            "http://127.0.0.1:9/releases/current.json",
+            "http://localhost/install.sh",
+            "http://[::1]:9/releases/x",
+        ] {
+            assert!(!strict_for(loose), "{loose}");
+        }
+    }
+
+    #[test]
+    fn a_strict_agent_refuses_plain_http_without_connecting() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!(
+            "http://{}/releases/current.json",
+            listener.local_addr().unwrap()
+        );
+
+        let error = agent(true).get(&url).call().unwrap_err();
+        assert_eq!(
+            error.kind(),
+            ureq::ErrorKind::InsecureRequestHttpsOnly,
+            "{error}"
+        );
+        // A connection would sit in the backlog even unanswered.
+        match listener.accept() {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            other => panic!("the strict agent connected: {other:?}"),
+        }
+
+        // The same request without strict does connect, so the check above
+        // can see a connection when there is one.
+        listener.set_nonblocking(false).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+        });
+        assert_eq!(agent(false).get(&url).call().unwrap().status(), 200);
+        server.join().unwrap();
     }
 
     #[test]
