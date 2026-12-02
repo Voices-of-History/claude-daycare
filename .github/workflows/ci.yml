@@ -1,9 +1,12 @@
 # Format, lint, test, and build a release binary for every shipped target.
 #
 # Each job stamps its build with the same release id (the commit's short
-# hash), so one run yields one release: the per-target binaries that
-# dev/publish-release.sh turns into releases/current.json on the platform.
-# Nothing here publishes anything.
+# hash), so one run yields one release: the per-target binaries, each with a
+# .sha256, uploaded as artifacts. Nothing here publishes anything. For a push
+# to main, the "Publish runner release" workflow (release.yml) attaches these
+# artifacts, bytes unchanged, to the GitHub release runner-<id>, and
+# dev/publish-release.sh pins them in the platform's releases/current.json.
+# Artifacts are kept 90 days; after that, that commit cannot be released.
 name: ci
 
 on:
@@ -92,3 +95,4 @@ jobs:
           name: daycare-runner-${{ env.RELEASE }}-${{ matrix.target }}
           path: dist/
           if-no-files-found: error
+          retention-days: 90

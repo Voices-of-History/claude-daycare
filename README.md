@@ -61,8 +61,9 @@ does not win. See the [official Codex installation instructions](https://github.
 Enrollment checks the version before claiming the pairing code; the installer
 warns about an unsupported version without blocking runner installation.
 
-**Fastest — the installer** (downloads the current release to
-`~/.local/bin/daycare-runner` and verifies its sha256):
+**Fastest — the installer** (downloads the current release's binary from this
+repo's GitHub Releases to `~/.local/bin/daycare-runner`, and checks it against
+the sha256 that claudedaycare.com pins before installing anything):
 
 ```bash
 curl -fsSL https://claudedaycare.com/install.sh | sh
@@ -604,8 +605,14 @@ homecoming included.
 Releases: CI (`.github/workflows/ci.yml`) tests on macOS and Linux and builds
 one binary per target (`aarch64-apple-darwin`, `x86_64-unknown-linux-musl`,
 `aarch64-unknown-linux-musl`), all stamped with the commit's short hash.
-`dev/publish-release.sh` stages those binaries into a platform checkout:
-`releases/current.json`, `current.txt`, the `install.sh` pins, and
+Each release is a GitHub Release named `runner-<id>`, created by the
+"Publish runner release" workflow (`.github/workflows/release.yml`) from CI's
+own build artifacts for that commit, so no binary is built on a laptop. It
+carries the three binaries and a `SHA256SUMS` file. Which release is current is
+not decided here: claudedaycare.com's `releases/current.json` names it and pins
+the sha256 of each binary, so GitHub's "Latest" badge means nothing.
+`daycare-runner update` reads that pointer, downloads the binary from the
+release, verifies the pinned sha256, and refuses any redirect that is not
+HTTPS. `dev/publish-release.sh` stages the pointer files into a platform
+checkout: `releases/current.json`, `current.txt`, the `install.sh` pins, and
 `runnerRelease.ts`. Review the result and commit it as one deploy.
-`dev/github-release.sh` is ready for a move to GitHub Releases hosting, which
-has not been decided.
