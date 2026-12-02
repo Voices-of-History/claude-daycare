@@ -34,6 +34,7 @@ impl RecordedRequest {
 pub struct Response {
     pub status: u16,
     pub body: String,
+    location: Option<String>,
     disconnect: bool,
 }
 
@@ -42,6 +43,7 @@ impl Response {
         Response {
             status,
             body: body.to_string(),
+            location: None,
             disconnect: false,
         }
     }
@@ -50,6 +52,18 @@ impl Response {
         Response {
             status: 204,
             body: String::new(),
+            location: None,
+            disconnect: false,
+        }
+    }
+
+    /// A 302 to `location` (absolute, or relative to the request), the way
+    /// GitHub Releases answers an asset URL.
+    pub fn redirect(location: &str) -> Self {
+        Response {
+            status: 302,
+            body: String::new(),
+            location: Some(location.to_string()),
             disconnect: false,
         }
     }
@@ -60,6 +74,7 @@ impl Response {
         Response {
             status: 0,
             body: String::new(),
+            location: None,
             disconnect: true,
         }
     }
@@ -148,14 +163,20 @@ fn write_response(mut stream: TcpStream, response: Response) {
     let reason = match response.status {
         200 => "OK",
         204 => "No Content",
+        302 => "Found",
         401 => "Unauthorized",
         500 => "Internal Server Error",
         _ => "Status",
     };
+    let location = response
+        .location
+        .map(|location| format!("Location: {location}\r\n"))
+        .unwrap_or_default();
     let payload = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 {} {}\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         response.status,
         reason,
+        location,
         response.body.len(),
         response.body
     );

@@ -1,0 +1,127 @@
+# Publish one runner release's CI-built binaries as a GitHub Release.
+#
+# Run it by hand on main (Actions > Publish runner release > Run workflow)
+# with the release id: the 9-character short hash of a main commit whose
+# ci.yml push run succeeded, as `daycare-runner --version` prints it. It
+# attaches that run's three binaries, bytes unchanged, plus SHA256SUMS to a
+# draft release runner-<id> (tag on that commit, never marked "latest"), reads
+# them back, publishes exactly that draft, and downloads every public URL
+# anonymously to check it. Nothing is built here and nothing is uploaded from
+# a laptop. It refuses an id that already has a tag or a release (drafts
+# included), and a commit whose artifacts expired (CI keeps them 90 days).
+#
+# If a run fails before publishing, its log prints the command that deletes
+# the draft it left; delete it and run the workflow again. If it fails after
+# publishing, the release stays (a published release is never deleted), and
+# `dev/github-release.sh verify-published <id>` checks it from any checkout.
+#
+# GitHub only serves the bytes. Which release is current, and each sha256, is
+# whatever the platform's releases/current.json names: the run's summary
+# prints the dev/publish-release.sh commands that stage it there.
+# dev/github-release.sh holds the logic; `--dry-run all <id>` shows what a
+# run would do without changing anything.
+name: Publish runner release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Release id: the main commit's 9-character short hash"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-${{ inputs.release }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      run: ${{ steps.resolve.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find the commit and its CI artifacts
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+        run: dev/github-release.sh resolve "$RELEASE"
+
+  verify:
+    if: github.ref == 'refs/heads/main'
+    needs: resolve
+    name: verify ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    # Each leg sets only its own target's output.
+    outputs:
+      sha256_aarch64_apple_darwin: ${{ steps.verify.outputs.sha256_aarch64_apple_darwin }}
+      sha256_x86_64_unknown_linux_musl: ${{ steps.verify.outputs.sha256_x86_64_unknown_linux_musl }}
+      sha256_aarch64_unknown_linux_musl: ${{ steps.verify.outputs.sha256_aarch64_unknown_linux_musl }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the artifact on its own platform
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+          RUN: ${{ needs.resolve.outputs.run }}
+          TARGET: ${{ matrix.target }}
+        run: dev/github-release.sh verify "$RELEASE" "$RUN" "$TARGET"
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: [resolve, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Draft, read back, publish, download anonymously
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          RUN: ${{ needs.resolve.outputs.run }}
+          SHA256_AARCH64_APPLE_DARWIN: ${{ needs.verify.outputs.sha256_aarch64_apple_darwin }}
+          SHA256_X86_64_UNKNOWN_LINUX_MUSL: ${{ needs.verify.outputs.sha256_x86_64_unknown_linux_musl }}
+          SHA256_AARCH64_UNKNOWN_LINUX_MUSL: ${{ needs.verify.outputs.sha256_aarch64_unknown_linux_musl }}
+        run: |
+          dev/github-release.sh publish "$RELEASE" "$SHA" "$RUN" \
+            "aarch64-apple-darwin=$SHA256_AARCH64_APPLE_DARWIN" \
+            "x86_64-unknown-linux-musl=$SHA256_X86_64_UNKNOWN_LINUX_MUSL" \
+            "aarch64-unknown-linux-musl=$SHA256_AARCH64_UNKNOWN_LINUX_MUSL"

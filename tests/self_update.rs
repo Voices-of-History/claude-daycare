@@ -245,3 +245,125 @@ fn a_site_without_current_json_falls_back_to_the_installer_pins_on_apple_silicon
         assert!(platform.requests().iter().all(|r| r.path != "/install.sh"));
     }
 }
+
+/// Nothing staged is left beside the runner.
+fn no_staging_left(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .all(|e| {
+            !e.file_name()
+                .to_string_lossy()
+                .starts_with(".daycare-runner.update")
+        })
+}
+
+#[test]
+fn a_download_that_redirects_to_an_asset_host_updates() {
+    // GitHub Releases answers the asset URL with a 302 to another host. Here
+    // both hosts are loopback servers on different ports.
+    let dir = scratch_dir("self-update-redirect");
+    let exe = installed_runner(&dir);
+    let binary = fake_release(&dir, "new1");
+    let sha = sha256_hex(binary.as_bytes());
+
+    let asset_path = "/assets/12345?sig=abc";
+    let assets = MockPlatform::start({
+        let binary = binary.clone();
+        move |request| match request.path.as_str() {
+            "/assets/12345?sig=abc" => Response::json(200, &binary),
+            _ => Response::json(404, "not found"),
+        }
+    });
+    let release_path = format!("/releases/download/runner-new1/daycare-runner-{}", key());
+    let releases = MockPlatform::start({
+        let release_path = release_path.clone();
+        let asset_url = format!("{}{asset_path}", assets.base_url);
+        move |request| {
+            if request.path == release_path {
+                Response::redirect(&asset_url)
+            } else {
+                Response::json(404, "not found")
+            }
+        }
+    });
+    let release_url = format!("{}{release_path}", releases.base_url);
+    let platform = serve(
+        move |_| Some(manifest("new1", &key(), &release_url, &sha)),
+        None,
+        String::new(),
+    );
+
+    let outcome = update(&platform.base_url, Some("old0"), &exe, &mut |_| {}).unwrap();
+    assert!(
+        matches!(&outcome, Outcome::Updated { to, skill_error: None, .. } if to == "new1"),
+        "{outcome:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&exe).unwrap(), binary);
+    let paths = |server: &MockPlatform| -> Vec<String> {
+        server.requests().into_iter().map(|r| r.path).collect()
+    };
+    assert_eq!(paths(&releases), [release_path]);
+    assert_eq!(paths(&assets), [asset_path]);
+    assert!(no_staging_left(&dir));
+}
+
+#[test]
+fn a_pointer_that_redirects_is_followed() {
+    let dir = scratch_dir("self-update-pointer-redirect");
+    let exe = installed_runner(&dir);
+    let platform = MockPlatform::start(|request| match request.path.as_str() {
+        "/releases/current.json" => Response::redirect("/moved/current.json"),
+        "/moved/current.json" => Response::json(
+            200,
+            &manifest("same", &key(), "https://x.test/never", &"a".repeat(64)),
+        ),
+        _ => Response::json(404, "not found"),
+    });
+    let outcome = update(&platform.base_url, Some("same"), &exe, &mut |_| {}).unwrap();
+    assert_eq!(
+        outcome,
+        Outcome::Current {
+            release: "same".into()
+        }
+    );
+    let paths: Vec<String> = platform.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(paths, ["/releases/current.json", "/moved/current.json"]);
+}
+
+#[test]
+fn a_download_that_redirects_forever_fails_and_replaces_nothing() {
+    let dir = scratch_dir("self-update-redirect-loop");
+    let exe = installed_runner(&dir);
+    let platform = MockPlatform::start(|request| {
+        let base = format!(
+            "http://{}",
+            request.headers.get("host").cloned().unwrap_or_default()
+        );
+        match request.path.as_str() {
+            "/releases/current.json" => Response::json(
+                200,
+                &manifest(
+                    "new1",
+                    &key(),
+                    &format!("{base}/releases/loop"),
+                    &"e".repeat(64),
+                ),
+            ),
+            "/releases/loop" => Response::redirect("/releases/loop"),
+            _ => Response::json(404, "not found"),
+        }
+    });
+    let error = update(&platform.base_url, Some("old0"), &exe, &mut |_| {}).unwrap_err();
+    assert!(error.message().contains("redirects"), "{error}");
+    assert!(error.message().contains("Nothing was replaced."), "{error}");
+    assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old build");
+    assert!(no_staging_left(&dir));
+    // ureq's limit of 5: five requests, the fifth answer still a redirect.
+    let loops = platform
+        .requests()
+        .iter()
+        .filter(|r| r.path == "/releases/loop")
+        .count();
+    assert_eq!(loops, 5);
+}
