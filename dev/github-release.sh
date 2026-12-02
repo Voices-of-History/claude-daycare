@@ -9,6 +9,7 @@
 #   dev/github-release.sh [--dry-run] [--work <dir>] publish <id> <sha> <run> \
 #       <triple>=<sha256> <triple>=<sha256> <triple>=<sha256>
 #   dev/github-release.sh --dry-run [--work <dir>] all <id>
+#   dev/github-release.sh [--work <dir>] verify-published <id>
 #
 # <id> is the release id CI stamps into every build: the commit's 9-character
 # short hash, as `daycare-runner --version` prints it.
@@ -19,21 +20,33 @@
 #          for the three shipped targets, none expired. Prints sha=<full sha>
 #          and run=<run id>.
 # verify   Downloads one target's artifact. Its sha256 must equal CI's own
-#          .sha256 sidecar, and the binary must report (release <id>) and, on
-#          Linux, be statically linked; it runs on that target's own machine.
-#          Prints sha256_<triple, '-' as '_'>=<sha256>.
+#          .sha256 sidecar, and the binary must report (release <id>), run
+#          with no GitHub token in its environment, and, on Linux, be
+#          statically linked; it runs on that target's own machine. Prints
+#          sha256_<triple, '-' as '_'>=<sha256>.
 # publish  Downloads all three again; each must hash to what verify printed.
 #          Writes SHA256SUMS, creates a draft release runner-<id> at <sha>,
-#          reads its assets back, publishes it (never as "latest"), downloads
-#          every public URL anonymously and checks it against SHA256SUMS.
+#          reads its assets back, publishes exactly that draft (never as
+#          "latest"), downloads every public URL anonymously (retrying each
+#          for up to two minutes) and checks it against SHA256SUMS. If it
+#          fails before publishing, it prints the command that deletes the
+#          draft; after publishing, it points at verify-published, because a
+#          published release is never deleted.
+# verify-published
+#          Read-only, from any checkout. runner-<id> must be a published
+#          release (not a draft or prerelease) with exactly the four assets,
+#          and its tag must point at the commit whose short hash is <id>.
+#          Downloads every asset anonymously, checks SHA256SUMS, and, while
+#          the CI run's artifacts last, checks each binary against CI's own
+#          .sha256. Prints the three sha256s; exits 0 only if all of it holds.
 #
 # Printed key=value lines also go to $GITHUB_OUTPUT when it is set; publish
 # writes $GITHUB_STEP_SUMMARY. --dry-run does every read-only check and
-# download and prints the `gh release create/edit` commands instead of running
-# them. `all` chains resolve, verify for each target and publish, and runs
-# only as a dry run: release bytes are uploaded by the workflow, never from a
-# laptop. Downloads go under --work (default: $RUNNER_TEMP or a new temp dir),
-# one new subdirectory per step.
+# download and prints the commands that would create and publish the release
+# instead of running them. `all` chains resolve, verify for each target and
+# publish, and runs only as a dry run: release bytes are uploaded by the
+# workflow, never from a laptop. Downloads go under --work (default:
+# $RUNNER_TEMP or a new temp dir), one new subdirectory per step.
 #
 # GitHub only serves the bytes. Which release is current, and each binary's
 # sha256, is whatever https://claudedaycare.com/releases/current.json names;
@@ -51,6 +64,12 @@ POINTER="https://claudedaycare.com/releases/current.json"
 dry_run=0
 work=""
 
+# What publish has done so far, for the note printed if it fails:
+# creating, draft (DRAFT_ID), publishing, or published.
+STAGE=""
+STAGE_ID=""
+DRAFT_ID=""
+
 die() {
   echo "github-release: $*" >&2
   exit 1
@@ -58,9 +77,45 @@ die() {
 say() { echo "github-release: $*" >&2; }
 
 usage() {
-  sed -n '7,11p' "$0" | sed 's/^# \{0,1\}//' >&2
+  grep -E '^#   dev/github-release\.sh|^#       <triple>' "$0" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
+
+draft_delete_hint() {
+  say "draft release $1 for runner-$STAGE_ID was left unpublished. Once no run of this workflow is in progress, delete it and run the workflow again:
+    gh api -X DELETE repos/$REPO/releases/$1"
+}
+
+# A failure inside publish leaves either a draft, which is deleted and the
+# workflow run again, or a published release, which is never deleted.
+on_exit() {
+  local status=$? ids id
+  [ "$status" -ne 0 ] || return 0
+  case "$STAGE" in
+  creating | draft)
+    if [ -n "$DRAFT_ID" ]; then
+      draft_delete_hint "$DRAFT_ID"
+    elif ids="$(gh api --paginate "repos/$REPO/releases?per_page=100" \
+      --jq ".[] | select(.tag_name == \"runner-$STAGE_ID\" and .draft) | .id" 2>/dev/null)"; then
+      [ -n "$ids" ] || say "no draft for runner-$STAGE_ID was left; run the workflow again."
+      for id in $ids; do draft_delete_hint "$id"; done
+    else
+      say "could not check for a draft left for runner-$STAGE_ID; running the workflow again refuses one and prints the command that deletes it."
+    fi
+    ;;
+  publishing)
+    say "it is not known whether runner-$STAGE_ID was published. Check it with:
+    dev/github-release.sh verify-published $STAGE_ID
+  If it is published, it stays: a published release is never deleted. If release $DRAFT_ID is still a draft, delete it once no run of this workflow is in progress, and run the workflow again:
+    gh api -X DELETE repos/$REPO/releases/$DRAFT_ID"
+    ;;
+  published)
+    say "runner-$STAGE_ID is published, and a published release is never deleted. Confirm it holds the right bytes with:
+    dev/github-release.sh verify-published $STAGE_ID"
+    ;;
+  esac
+}
+trap on_exit EXIT
 
 # key=value on stdout, and into the step's outputs inside a workflow.
 emit() {
@@ -87,6 +142,45 @@ check_sums() {
   else
     (cd "$(dirname "$1")" && shasum -a 256 -c "$(basename "$1")")
   fi
+}
+
+CURL_RETRY_ALL=""
+curl_retries_all_errors() {
+  local help
+  if [ -z "$CURL_RETRY_ALL" ]; then
+    help="$(curl --help all 2>/dev/null || true)"
+    case "$help" in
+    *--retry-all-errors*) CURL_RETRY_ALL=yes ;;
+    *) CURL_RETRY_ALL=no ;;
+    esac
+  fi
+  [ "$CURL_RETRY_ALL" = yes ]
+}
+
+# Download $1 to $2 anonymously (no credentials, no .curlrc) over https only,
+# every redirect hop included. A just-published asset can answer 404 or fail
+# for a little while, so any error is retried for about two minutes.
+fetch_public() {
+  local url="$1" out="$2" start="$SECONDS" retry=(--retry 3 --retry-delay 2)
+  if curl_retries_all_errors; then retry+=(--retry-all-errors); fi
+  while :; do
+    if curl -q -fsSL --proto '=https' --proto-redir '=https' "${retry[@]}" \
+      --connect-timeout 20 --max-time 60 -o "$out" "$url" </dev/null; then
+      return 0
+    fi
+    [ $((SECONDS - start)) -lt 120 ] || return 1
+    say "could not download $url yet; trying again in 10 seconds"
+    sleep 10
+  done
+}
+
+# $1 is a SHA256SUMS: exactly one "<sha256>  <name>" line per binary, sorted
+# by name. (`sha256sum -c` alone would pass a file that lists fewer.)
+check_sums_names() {
+  local names
+  names="$(sed -n -E 's/^[0-9a-f]{64}  (daycare-runner-[a-z0-9_-]+)$/\1/p' "$1" | tr '\n' ' ')"
+  [ "$(grep -c '' "$1")" -eq 3 ] && [ "$names" = "$(asset_names | tr '\n' ' ')" ] ||
+    die "SHA256SUMS does not list exactly $(asset_names | tr '\n' ' ')one line each, sorted"
 }
 
 size_of() {
@@ -170,18 +264,20 @@ carries_id() {
 # Refuse a tag or a release (draft included) for runner-<id>. A token sees
 # drafts only with push access, so publish repeats this with contents: write.
 refuse_existing() {
-  local id="$1" tag="runner-$1" releases release_id draft url tag_ref
+  local id="$1" tag="runner-$1" releases published deletes tag_ref
   releases="$(gh api --paginate "repos/$REPO/releases?per_page=100" \
     --jq ".[] | select(.tag_name == \"$tag\") | [.id, .draft, .html_url] | @tsv")" ||
     die "could not list the releases of $REPO"
   if [ -n "$releases" ]; then
-    IFS=$'\t' read -r release_id draft url <<<"$(head -n 1 <<<"$releases")"
-    if [ "$draft" = "true" ]; then
-      die "a draft release for $tag already exists ($url), most likely left by a failed run.
-  If no run of this workflow is in progress, delete the draft and run the workflow again:
-    gh api -X DELETE repos/$REPO/releases/$release_id"
-    fi
-    die "$tag is already published ($url). A release id is published once; there is nothing to do."
+    published="$(awk -F'\t' '$2 == "false" { print $3; exit }' <<<"$releases")"
+    [ -z "$published" ] ||
+      die "$tag is already published ($published). A release id is published once, and a published release is never deleted.
+  To confirm it holds the right bytes, run:
+    dev/github-release.sh verify-published $id"
+    deletes="$(awk -F'\t' -v repo="$REPO" '{ print "    gh api -X DELETE repos/" repo "/releases/" $1 }' <<<"$releases")"
+    die "a draft release for $tag already exists, most likely left by a failed run.
+  If no run of this workflow is in progress, delete it and run the workflow again:
+$deletes"
   fi
   tag_ref="$(gh api "repos/$REPO/git/matching-refs/tags/$tag" \
     --jq ".[] | select(.ref == \"refs/tags/$tag\") | .ref")" ||
@@ -192,9 +288,37 @@ refuse_existing() {
     gh api -X DELETE repos/$REPO/git/refs/tags/$tag"
 }
 
+# Sets CI_RUN to the newest successful ci.yml push run on main that built
+# commit $1, or to "" if there is none.
+find_ci_run() {
+  local full="$1" run_line path head event branch conclusion url
+  run_line="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$full&event=push&branch=main&status=success&per_page=100" \
+    --jq '.workflow_runs | sort_by(.created_at, .id) | last | select(. != null)
+          | [.id, .path, .head_sha, .event, .head_branch, .conclusion, .html_url] | @tsv')" ||
+    die "could not list ci.yml runs for $full"
+  CI_RUN=""
+  [ -n "$run_line" ] || return 0
+  IFS=$'\t' read -r CI_RUN path head event branch conclusion url <<<"$run_line"
+  check_run "$CI_RUN"
+  [ "$path" = ".github/workflows/ci.yml" ] || die "run $CI_RUN is not ci.yml (path $path)"
+  [ "$head" = "$full" ] || die "run $CI_RUN built $head, not $full"
+  [ "$event" = "push" ] || die "run $CI_RUN was triggered by $event, not a push"
+  [ "$branch" = "main" ] || die "run $CI_RUN ran on $branch, not main"
+  [ "$conclusion" = "success" ] || die "run $CI_RUN concluded $conclusion"
+  say "CI run $CI_RUN ($url) built $full"
+}
+
+# The artifacts of CI run $1, one "<name> <expired> <head sha> <expires at>"
+# line (tab-separated) each.
+ci_artifacts() {
+  gh api --paginate "repos/$REPO/actions/runs/$1/artifacts?per_page=100" \
+    --jq '.artifacts[] | [.name, .expired, .workflow_run.head_sha, .expires_at] | @tsv' ||
+    die "could not list the artifacts of run $1"
+}
+
 # Sets RESOLVED_SHA and RESOLVED_RUN.
 cmd_resolve() {
-  local id="$1" full short run_line run path head event branch conclusion url
+  local id="$1" full short run
   local artifacts name expired run_sha expires seen=" " count=0 want triple
   check_id "$id"
 
@@ -208,23 +332,11 @@ cmd_resolve() {
 
   refuse_existing "$id"
 
-  run_line="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$full&event=push&branch=main&status=success&per_page=100" \
-    --jq '.workflow_runs | sort_by(.created_at, .id) | last | select(. != null)
-          | [.id, .path, .head_sha, .event, .head_branch, .conclusion, .html_url] | @tsv')" ||
-    die "could not list ci.yml runs for $full"
-  [ -n "$run_line" ] || die "no successful ci.yml push run on main for $full"
-  IFS=$'\t' read -r run path head event branch conclusion url <<<"$run_line"
-  check_run "$run"
-  [ "$path" = ".github/workflows/ci.yml" ] || die "run $run is not ci.yml (path $path)"
-  [ "$head" = "$full" ] || die "run $run built $head, not $full"
-  [ "$event" = "push" ] || die "run $run was triggered by $event, not a push"
-  [ "$branch" = "main" ] || die "run $run ran on $branch, not main"
-  [ "$conclusion" = "success" ] || die "run $run concluded $conclusion"
-  say "CI run $run ($url) built $full"
+  find_ci_run "$full"
+  [ -n "$CI_RUN" ] || die "no successful ci.yml push run on main for $full"
+  run="$CI_RUN"
 
-  artifacts="$(gh api --paginate "repos/$REPO/actions/runs/$run/artifacts?per_page=100" \
-    --jq '.artifacts[] | [.name, .expired, .workflow_run.head_sha, .expires_at] | @tsv')" ||
-    die "could not list the artifacts of run $run"
+  artifacts="$(ci_artifacts "$run")" || exit 1
   while IFS=$'\t' read -r name expired run_sha expires; do
     [ -n "$name" ] || continue
     count=$((count + 1))
@@ -268,14 +380,15 @@ cmd_verify() {
   chmod +x "$bin"
 
   if [ "$triple" = "$host" ]; then
-    version="$("$bin" --version </dev/null)" || die "$bin --version failed"
+    # The binary is not trusted with this job's token.
+    version="$(env -u GH_TOKEN -u GITHUB_TOKEN "$bin" --version </dev/null)" || die "$bin --version failed"
     case "$version" in
     *"(release $id)"*) say "$triple: $version" ;;
     *) die "$bin --version says '$version', not (release $id)" ;;
     esac
     case "$triple" in
     *-linux-musl)
-      deps="$(ldd "$bin" 2>&1 || true)"
+      deps="$(env -u GH_TOKEN -u GITHUB_TOKEN ldd "$bin" 2>&1 || true)"
       if grep -q '=>' <<<"$deps"; then
         die "$bin is not statically linked: $deps"
       fi
@@ -376,8 +489,6 @@ This release only serves bytes: the current release is whatever $POINTER names, 
   done
   local create=(gh release create "runner-$id" --repo "$REPO" --draft --target "$full"
     --latest=false --title "daycare-runner $id" --notes "$notes" "${files[@]}")
-  local publish=(gh release edit "runner-$id" --repo "$REPO" --draft=false --latest=false)
-
   if [ "$dry_run" -eq 1 ]; then
     refuse_existing "$id"
     echo "dry run: SHA256SUMS:"
@@ -385,10 +496,9 @@ This release only serves bytes: the current release is whatever $POINTER names, 
     echo "dry run: would run:"
     printf ' %q' "${create[@]}"
     echo
-    echo "dry run: then read the draft's four assets back (names, sizes, digests) and run:"
-    printf ' %q' "${publish[@]}"
-    echo
-    echo "dry run: then download anonymously and check against SHA256SUMS:"
+    echo "dry run: then read the draft's four assets back (names, sizes, digests) and publish exactly that draft:"
+    echo "  gh api -X PATCH repos/$REPO/releases/<release id> -F draft=false -f make_latest=false"
+    echo "dry run: then download anonymously (retrying each for up to two minutes) and check against SHA256SUMS:"
     for name in SHA256SUMS $(asset_names); do
       echo "  $base/$name"
     done
@@ -399,6 +509,8 @@ This release only serves bytes: the current release is whatever $POINTER names, 
 
   # With contents: write this sees drafts, which resolve's token may not.
   refuse_existing "$id"
+  STAGE_ID="$id"
+  STAGE=creating
   "${create[@]}" >&2
 
   rid="$(gh api --paginate "repos/$REPO/releases?per_page=100" \
@@ -406,7 +518,10 @@ This release only serves bytes: the current release is whatever $POINTER names, 
     die "could not find the draft just created"
   [ "$(grep -c . <<<"$rid")" -eq 1 ] || die "expected one release for runner-$id, found: $rid"
   IFS=$'\t' read -r rid draft <<<"$rid"
+  [[ $rid =~ ^[0-9]+$ ]] || die "the release just created has no numeric id"
   [ "$draft" = "true" ] || die "release $rid for runner-$id is not a draft"
+  DRAFT_ID="$rid"
+  STAGE=draft
 
   # Read the draft back: exactly the four files, each the size (and, where
   # GitHub reports one, the digest) of the local file.
@@ -426,20 +541,23 @@ This release only serves bytes: the current release is whatever $POINTER names, 
     say "draft asset $name: $size bytes, digest $digest"
   done <<<"$listing"
 
-  "${publish[@]}" >&2
+  # Publish the draft just read back, by its id, not whatever the tag names.
+  STAGE=publishing
+  gh api -X PATCH "repos/$REPO/releases/$rid" -F draft=false -f make_latest=false >/dev/null ||
+    die "could not publish release $rid"
 
   IFS=$'\t' read -r got_rid draft prerelease <<<"$(gh api "repos/$REPO/releases/tags/runner-$id" \
     --jq '[.id, .draft, .prerelease] | @tsv')"
-  [ "$got_rid" = "$rid" ] && [ "$draft" = "false" ] && [ "$prerelease" = "false" ] ||
-    die "runner-$id did not publish as release $rid (id $got_rid, draft $draft, prerelease $prerelease)"
+  [ "$got_rid" = "$rid" ] && [ "$draft" = "false" ] ||
+    die "runner-$id did not publish as release $rid (id $got_rid, draft $draft)"
+  STAGE=published
+  [ "$prerelease" = "false" ] || die "runner-$id was published as a prerelease"
   [ "$(gh api "repos/$REPO/git/ref/tags/runner-$id" --jq '.object.type + " " + .object.sha')" = "commit $full" ] ||
     die "tag runner-$id does not point at commit $full"
 
-  # Anonymous: curl sends no credentials, and every hop must be https.
   new_dir public
   for name in SHA256SUMS $(asset_names); do
-    curl -fsSL --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 3 \
-      -o "$DIR/$name" "$base/$name" || die "could not download $base/$name anonymously"
+    fetch_public "$base/$name" "$DIR/$name" || die "could not download $base/$name anonymously"
   done
   cmp -s "$DIR/SHA256SUMS" "$assets/SHA256SUMS" || die "the public SHA256SUMS differs from the one uploaded"
   check_sums "$DIR/SHA256SUMS" >&2 || die "the public downloads do not match SHA256SUMS"
@@ -448,6 +566,93 @@ This release only serves bytes: the current release is whatever $POINTER names, 
     summary "$id" "$full" "$run" "$assets" >>"$GITHUB_STEP_SUMMARY"
   fi
   summary "$id" "$full" "$run" "$assets"
+}
+
+# Read-only. Confirms a published runner-<id> from any checkout, for example
+# after a workflow run failed past publishing.
+cmd_verify_published() {
+  local id="$1" tag="runner-$1" releases published deletes rid prerelease url
+  local ref full listing name size digest state triple sha artifacts line expired expires
+  local base="https://github.com/$REPO/releases/download/runner-$1"
+  check_id "$id"
+
+  releases="$(gh api --paginate "repos/$REPO/releases?per_page=100" \
+    --jq ".[] | select(.tag_name == \"$tag\") | [.id, .draft, .prerelease, .html_url] | @tsv")" ||
+    die "could not list the releases of $REPO"
+  [ -n "$releases" ] || die "$REPO has no release $tag (published or draft), so there is nothing to verify"
+  published="$(awk -F'\t' '$2 == "false"' <<<"$releases")"
+  if [ -z "$published" ]; then
+    deletes="$(awk -F'\t' -v repo="$REPO" '{ print "    gh api -X DELETE repos/" repo "/releases/" $1 }' <<<"$releases")"
+    die "$tag is only a draft, not published. Once no run of the Publish runner release workflow is in progress, delete it and run the workflow again:
+$deletes"
+  fi
+  [ "$(grep -c . <<<"$published")" -eq 1 ] || die "$REPO has more than one published release for $tag"
+  IFS=$'\t' read -r rid _ prerelease url <<<"$published"
+  [[ $rid =~ ^[0-9]+$ ]] || die "release $tag has no numeric id"
+  [ "$prerelease" = "false" ] || die "$tag ($url) is marked as a prerelease"
+  say "$tag is published: $url"
+
+  ref="$(gh api "repos/$REPO/git/ref/tags/$tag" --jq '.object.type + " " + .object.sha')" ||
+    die "could not read tag $tag"
+  full="${ref#commit }"
+  [ "$ref" = "commit $full" ] && [[ $full =~ ^[0-9a-f]{40}$ ]] || die "tag $tag does not point at a commit ($ref)"
+  [ "${full:0:9}" = "$id" ] || die "tag $tag points at commit $full, whose short hash is not $id"
+  say "tag $tag points at commit $full"
+
+  listing="$(gh api "repos/$REPO/releases/$rid" \
+    --jq '.assets[] | [.name, .size, (.digest // "-"), .state] | @tsv' | LC_ALL=C sort)" ||
+    die "could not read release $rid's assets"
+  [ "$(cut -f1 <<<"$listing" | tr '\n' ' ')" = "SHA256SUMS $(asset_names | tr '\n' ' ')" ] ||
+    die "$tag holds [ $(cut -f1 <<<"$listing" | tr '\n' ' ')], not exactly SHA256SUMS $(asset_names | tr '\n' ' ')"
+
+  # Anonymous downloads; GitHub's own size and digest must agree with them.
+  new_dir "verify-published-$id"
+  while IFS=$'\t' read -r name size digest state; do
+    [ "$state" = "uploaded" ] || die "asset $name is $state, not uploaded"
+    fetch_public "$base/$name" "$DIR/$name" || die "could not download $base/$name anonymously"
+    [ "$size" = "$(size_of "$DIR/$name")" ] ||
+      die "asset $name is listed as $size bytes, but $(size_of "$DIR/$name") were downloaded"
+    if [ "$digest" != "-" ]; then
+      [ "$digest" = "sha256:$(sha256_of "$DIR/$name")" ] ||
+        die "asset $name is listed with digest $digest, but the download is sha256:$(sha256_of "$DIR/$name")"
+    fi
+  done <<<"$listing"
+  check_sums_names "$DIR/SHA256SUMS"
+  check_sums "$DIR/SHA256SUMS" >&2 || die "the published binaries do not match the published SHA256SUMS"
+  for triple in $TARGETS; do
+    carries_id "$DIR/daycare-runner-$triple" "$id"
+  done
+
+  # A second source while it lasts: CI's own .sha256 for each binary.
+  find_ci_run "$full"
+  if [ -z "$CI_RUN" ]; then
+    say "no successful ci.yml push run on main for $full was found, so CI's .sha256 files were not compared"
+  else
+    artifacts="$(ci_artifacts "$CI_RUN")" || exit 1
+    for triple in $TARGETS; do
+      name="daycare-runner-$id-$triple"
+      line="$(awk -F'\t' -v n="$name" '$1 == n' <<<"$artifacts")"
+      expired=""
+      expires=""
+      [ -z "$line" ] || IFS=$'\t' read -r _ expired _ expires <<<"$line"
+      if [ "$expired" != "false" ]; then
+        say "CI run $CI_RUN no longer holds $name${expires:+ (expired $expires)}, so it was not compared"
+        continue
+      fi
+      gh run download "$CI_RUN" --repo "$REPO" --name "$name" --dir "$DIR/ci-$triple" ||
+        die "could not download artifact $name from run $CI_RUN"
+      artifact_sha256 "$DIR/ci-$triple" "$triple"
+      sha="$(sha256_of "$DIR/daycare-runner-$triple")"
+      [ "$sha" = "$ARTIFACT_SHA" ] ||
+        die "the published daycare-runner-$triple is $sha, but CI run $CI_RUN's .sha256 says $ARTIFACT_SHA"
+      say "daycare-runner-$triple matches CI run $CI_RUN's .sha256"
+    done
+  fi
+
+  for triple in $TARGETS; do
+    emit "sha256_$(triple_key "$triple")" "$(sha256_of "$DIR/daycare-runner-$triple")"
+  done
+  say "$tag is published and checks out"
 }
 
 cmd_all() {
@@ -503,6 +708,10 @@ publish)
 all)
   [ $# -eq 1 ] || usage
   cmd_all "$1"
+  ;;
+verify-published)
+  [ $# -eq 1 ] || usage
+  cmd_verify_published "$1"
   ;;
 *) usage ;;
 esac
