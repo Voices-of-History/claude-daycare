@@ -165,7 +165,7 @@ fetch_public() {
   if curl_retries_all_errors; then retry+=(--retry-all-errors); fi
   while :; do
     if curl -q -fsSL --proto '=https' --proto-redir '=https' "${retry[@]}" \
-      --connect-timeout 20 --max-time 60 -o "$out" "$url" </dev/null; then
+      --retry-max-time 60 --connect-timeout 20 --max-time 60 -o "$out" "$url" </dev/null; then
       return 0
     fi
     [ $((SECONDS - start)) -lt 120 ] || return 1
@@ -624,6 +624,7 @@ $deletes"
   done
 
   # A second source while it lasts: CI's own .sha256 for each binary.
+  local compared=0
   find_ci_run "$full"
   if [ -z "$CI_RUN" ]; then
     say "no successful ci.yml push run on main for $full was found, so CI's .sha256 files were not compared"
@@ -646,13 +647,20 @@ $deletes"
       [ "$sha" = "$ARTIFACT_SHA" ] ||
         die "the published daycare-runner-$triple is $sha, but CI run $CI_RUN's .sha256 says $ARTIFACT_SHA"
       say "daycare-runner-$triple matches CI run $CI_RUN's .sha256"
+      compared=$((compared + 1))
     done
   fi
 
   for triple in $TARGETS; do
     emit "sha256_$(triple_key "$triple")" "$(sha256_of "$DIR/daycare-runner-$triple")"
   done
-  say "$tag is published and checks out"
+  if [ "$compared" -ne 3 ]; then
+    # Everything above checked GitHub's bytes against GitHub's own files.
+    # Without CI's hashes there is no second source here: the platform's pins
+    # are the one left.
+    die "$tag is published and consistent with its own SHA256SUMS, but only $compared of 3 binaries were compared with CI's hashes, so this is not an independent check. Compare it with the pins the platform committed: node scripts/release/check-runner-release.mjs in a platform checkout whose pointer names $id."
+  fi
+  say "$tag is published and checks out against CI's own hashes"
 }
 
 cmd_all() {

@@ -79,7 +79,7 @@ done
 [ -z "$pins_from" ] || [ -r "$pins_from" ] || { echo "publish-release: cannot read --pins-from $pins_from" >&2; exit 1; }
 
 exec python3 - "$platform" "$release" "$artifacts" "$base_url" "$pins_from" <<'PY'
-import hashlib, json, os, pathlib, re, subprocess, sys
+import hashlib, json, os, pathlib, re, shlex, subprocess, sys
 
 platform, release, artifacts, base_url, pins_from = sys.argv[1:6]
 platform = pathlib.Path(platform)
@@ -168,8 +168,8 @@ if unvouched and pins is None:
         "`gh release download`. GitHub's bytes cannot vouch for themselves: pinning hashes "
         "taken from them would check them against themselves. Do one of:\n"
         f"  - pass the pins the platform already committed for release {release}:\n"
-        f"      --pins-from <(git -C {platform} show <release commit>:public/releases/current.json)\n"
-        f"    (that commit is in `git -C {platform} log --oneline -- public/releases/current.json`)\n"
+        f"      --pins-from <(git -C {shlex.quote(str(platform))} show <release commit>:public/releases/current.json)\n"
+        f"    (that commit is in `git -C {shlex.quote(str(platform))} log --oneline -- public/releases/current.json`)\n"
         "  - or stage from CI's own artifacts while the run still keeps them (90 days):\n"
         "      gh run download <CI run> -R Voices-of-History/claude-daycare -D <empty dir>"
     )
