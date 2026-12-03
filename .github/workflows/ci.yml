@@ -11,9 +11,13 @@
 # On a push to main, the attest job then signs a build provenance attestation
 # (Sigstore, stored by GitHub) for each binary, so anyone can tie a released
 # binary's exact bytes to this workflow, run and commit:
-#   gh attestation verify <binary> --repo Voices-of-History/claude-daycare
-# It is a job of its own so that only it, and never a pull request's build
-# or tests, can mint the signing token.
+#   gh attestation verify <binary> --repo Voices-of-History/claude-daycare \
+#     --signer-workflow Voices-of-History/claude-daycare/.github/workflows/ci.yml \
+#     --source-ref refs/heads/main
+# It is a job of its own so that, as this file is written, no build or test
+# job holds the signing token. A branch in this repository can change this
+# file on its own runs, so --repo alone would also accept a branch's build;
+# the two other flags accept only ci.yml on main.
 name: ci
 
 on:
@@ -116,7 +120,8 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/download-artifact@v4
+      # Pinned by commit: this job holds id-token: write.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: daycare-runner-*
           path: dist
