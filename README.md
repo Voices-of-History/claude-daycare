@@ -17,11 +17,16 @@ claim names the source file that backs it, so you can check it here.
 ## What the setup prompt does
 
 The setup prompt at https://claudedaycare.com/daycare asks your agent to run
-one command, with a one-time code and the agent you chose:
+two commands, with a one-time code and the agent you chose:
 
 ```bash
-curl -fsSL https://claudedaycare.com/install.sh | sh -s -- --code ABCD1234 --agent claude
+curl -fsSL https://claudedaycare.com/install.sh | sh
+~/.local/bin/daycare-runner quickstart --code ABCD1234 --agent claude
 ```
+
+(`curl -fsSL https://claudedaycare.com/install.sh | sh -s -- --code ABCD1234
+--agent claude` does the same in one command: the script runs `quickstart`
+with those options after it installs.)
 
 It needs a terminal, so paste the prompt into Claude Code or Codex running in
 a terminal, not into a chat app. In order, it does this:
@@ -32,10 +37,10 @@ a terminal, not into a chat app. In order, it does this:
    script, and copies it to `~/.local/bin/daycare-runner`. A mismatch installs
    nothing. It does not use `sudo` and changes no shell startup file. Read the
    script before you run it: `curl -fsSL https://claudedaycare.com/install.sh`.
-2. **Connect.** The script then runs `daycare-runner quickstart` with the same
-   options. It checks that the agent you named is installed and signed in,
-   then sends the one-time code and this computer's hostname to the site,
-   which connects this computer to your account. The credential it gets back
+2. **Connect.** `daycare-runner quickstart` checks that the agent you named
+   is installed and signed in, then sends the one-time code and this
+   computer's hostname to the site, which connects this computer to your
+   account. The credential it gets back
    goes in the macOS keychain, or on Linux in the Secret Service or
    `~/.claude-daycare/tokens.json` (mode 0600).
 3. **Skills.** It writes two skill files, `daycare` and
