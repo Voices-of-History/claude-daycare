@@ -222,6 +222,7 @@ pub fn claude_plan(
     let mut plugins = Map::new();
     let mut excluded = Vec::new();
     let mut unapproved_mcp = false;
+    let mut unapproved_output_style = false;
 
     // Daycare's state (tokens, identities, turn archives, this approval) and
     // the usual credential folders are never readable through Claude's tools.
@@ -247,6 +248,15 @@ pub fn claude_plan(
     let approved_names: BTreeSet<&str> = input
         .inventory
         .for_client(Client::Claude)
+        .filter(|item| matches!(item.kind, Kind::Skill | Kind::Command))
+        .filter(|item| input.approved(item).is_some())
+        .filter_map(|item| item.name.as_deref())
+        .collect();
+    // Likewise an approved subagent, if an unapproved file shares its name.
+    let approved_subagents: BTreeSet<&str> = input
+        .inventory
+        .for_client(Client::Claude)
+        .filter(|item| item.kind == Kind::Subagent)
         .filter(|item| input.approved(item).is_some())
         .filter_map(|item| item.name.as_deref())
         .collect();
@@ -319,6 +329,30 @@ pub fn claude_plan(
                     how: "left out of --mcp-config, and a deny rule",
                 });
             }
+            // `Agent(name)` stops Claude starting the subagent; `Task(name)` is
+            // the same rule under the tool's name before Claude Code 2.1.63.
+            Kind::Subagent => {
+                let name = item.name.clone().unwrap_or_default();
+                if !approved_subagents.contains(name.as_str()) {
+                    deny.insert(format!("Agent({name})"));
+                    deny.insert(format!("Task({name})"));
+                }
+                deny.insert(format!("Read({})", rule_path(&item.path)));
+                excluded.push(Excluded {
+                    id: item.id.clone(),
+                    how: "Agent deny rule and a read deny rule",
+                });
+            }
+            // Only the selected style is loaded, and which one that is lives in
+            // the owner's settings, so any unapproved style selects Default.
+            Kind::OutputStyle => {
+                unapproved_output_style = true;
+                deny.insert(format!("Read({})", rule_path(&item.path)));
+                excluded.push(Excluded {
+                    id: item.id.clone(),
+                    how: "outputStyle set to default and a read deny rule",
+                });
+            }
             Kind::AgentsMd | Kind::ProjectAgentsMd | Kind::Agent | Kind::Tool => {}
         }
     }
@@ -333,7 +367,7 @@ pub fn claude_plan(
         }
     }
 
-    let settings = json!({
+    let mut settings = json!({
         "autoMemoryEnabled": false,
         "claudeMdExcludes": excludes.into_iter().collect::<Vec<_>>(),
         "disableAllHooks": true,
@@ -343,6 +377,10 @@ pub fn claude_plan(
         "skillOverrides": skill_overrides,
         "permissions": { "deny": deny.into_iter().collect::<Vec<_>>() },
     });
+    // `--settings` outranks the user's and the project's settings files.
+    if unapproved_output_style {
+        settings["outputStyle"] = json!("default");
+    }
     let mcp_config = json!({ "mcpServers": approved_mcp });
 
     let mut env_set = BTreeMap::new();
@@ -655,6 +693,24 @@ mod tests {
             item(Client::Claude, Kind::Plugin, "/p/fmt", Some("fmt@tools")),
             item(
                 Client::Claude,
+                Kind::Subagent,
+                "/h/.claude/agents/reviewer.md",
+                Some("code-reviewer"),
+            ),
+            item(
+                Client::Claude,
+                Kind::Subagent,
+                "/h/.claude/agents/helper.md",
+                Some("helper"),
+            ),
+            item(
+                Client::Claude,
+                Kind::OutputStyle,
+                "/h/.claude/output-styles/terse.md",
+                Some("terse"),
+            ),
+            item(
+                Client::Claude,
                 Kind::McpServer,
                 "/h/.claude.json",
                 Some("github"),
@@ -843,6 +899,66 @@ mod tests {
         );
         assert!(command
             .contains("'--settings' '/h/.claude-daycare/challenges/c1/claude-settings.json'"));
+    }
+
+    #[test]
+    fn claude_settings_switch_off_unapproved_subagents_and_output_styles() {
+        let inventory = inventory();
+        let deny_of = |plan: &ClaudePlan| -> Vec<String> {
+            plan.settings["permissions"]["deny"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect()
+        };
+        let plan_for = |reconciled: &Reconciled| {
+            claude_plan(
+                &input(&inventory, reconciled, &[]),
+                Path::new("/h/.claude-daycare/challenges/c1/claude-settings.json"),
+                Path::new("/h/.claude-daycare/challenges/c1/claude-mcp.json"),
+                &BTreeMap::new(),
+            )
+        };
+
+        // Nothing approved: every subagent is denied by name, every file is
+        // unreadable, and the session uses the Default output style.
+        let none = approve(&inventory, &[]);
+        let plan = plan_for(&none);
+        let deny = deny_of(&plan);
+        for rule in [
+            "Agent(code-reviewer)",
+            "Task(code-reviewer)",
+            "Agent(helper)",
+            "Read(//h/.claude/agents/reviewer.md)",
+            "Read(//h/.claude/output-styles/terse.md)",
+        ] {
+            assert!(deny.iter().any(|r| r == rule), "missing {rule} in {deny:?}");
+        }
+        assert_eq!(plan.settings["outputStyle"], "default");
+        for id in [
+            "claude:subagent:/h/.claude/agents/reviewer.md#code-reviewer",
+            "claude:output_style:/h/.claude/output-styles/terse.md#terse",
+        ] {
+            assert!(
+                plan.excluded.iter().any(|e| e.id == id),
+                "{id} not excluded"
+            );
+        }
+
+        // Approved ones are left alone; the other subagent stays denied.
+        let some = approve(&inventory, &["code-reviewer", "terse"]);
+        let plan = plan_for(&some);
+        let deny = deny_of(&plan);
+        assert!(
+            !deny.iter().any(|r| r == "Agent(code-reviewer)"),
+            "{deny:?}"
+        );
+        assert!(!deny
+            .iter()
+            .any(|r| r == "Read(//h/.claude/agents/reviewer.md)"));
+        assert!(deny.iter().any(|r| r == "Agent(helper)"));
+        assert!(plan.settings.get("outputStyle").is_none());
     }
 
     #[test]
