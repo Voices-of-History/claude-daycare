@@ -7,6 +7,17 @@
 # artifacts, bytes unchanged, to the GitHub release runner-<id>, and
 # dev/publish-release.sh pins them in the platform's releases/current.json.
 # Artifacts are kept 90 days; after that, that commit cannot be released.
+#
+# On a push to main, the attest job then signs a build provenance attestation
+# (Sigstore, stored by GitHub) for each binary, so anyone can tie a released
+# binary's exact bytes to this workflow, run and commit:
+#   gh attestation verify <binary> --repo Voices-of-History/claude-daycare \
+#     --signer-workflow Voices-of-History/claude-daycare/.github/workflows/ci.yml \
+#     --source-ref refs/heads/main
+# It is a job of its own so that, as this file is written, no build or test
+# job holds the signing token. A branch in this repository can change this
+# file on its own runs, so --repo alone would also accept a branch's build;
+# the two other flags accept only ci.yml on main.
 name: ci
 
 on:
@@ -96,3 +107,30 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 90
+
+  attest:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # id-token mints the short-lived signing certificate; attestations stores
+    # the result. Nothing else here can write.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      # Pinned by commit: this job holds id-token: write.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: daycare-runner-*
+          path: dist
+          merge-multiple: true
+
+      # The same bytes build uploaded and release.yml publishes unchanged.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/daycare-runner-aarch64-apple-darwin
+            dist/daycare-runner-x86_64-unknown-linux-musl
+            dist/daycare-runner-aarch64-unknown-linux-musl
