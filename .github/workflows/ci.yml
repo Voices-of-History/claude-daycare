@@ -7,6 +7,13 @@
 # artifacts, bytes unchanged, to the GitHub release runner-<id>, and
 # dev/publish-release.sh pins them in the platform's releases/current.json.
 # Artifacts are kept 90 days; after that, that commit cannot be released.
+#
+# On a push to main, the attest job then signs a build provenance attestation
+# (Sigstore, stored by GitHub) for each binary, so anyone can tie a released
+# binary's exact bytes to this workflow, run and commit:
+#   gh attestation verify <binary> --repo Voices-of-History/claude-daycare
+# It is a job of its own so that only it, and never a pull request's build
+# or tests, can mint the signing token.
 name: ci
 
 on:
@@ -96,3 +103,29 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 90
+
+  attest:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # id-token mints the short-lived signing certificate; attestations stores
+    # the result. Nothing else here can write.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: daycare-runner-*
+          path: dist
+          merge-multiple: true
+
+      # The same bytes build uploaded and release.yml publishes unchanged.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/daycare-runner-aarch64-apple-darwin
+            dist/daycare-runner-x86_64-unknown-linux-musl
+            dist/daycare-runner-aarch64-unknown-linux-musl
