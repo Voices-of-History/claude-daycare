@@ -78,6 +78,14 @@ pub enum Kind {
     Command,
     /// An installed Claude Code plugin. Hashed by its install record.
     Plugin,
+    /// A Claude Code subagent, `<config>/agents/**/*.md` or a `.claude/agents/`
+    /// file in a directory above the challenge folder. Named by its `name:`
+    /// frontmatter (how Claude Code names it), else its file name.
+    Subagent,
+    /// A Claude Code output style, `<config>/output-styles/**/*.md` or a
+    /// `.claude/output-styles/` file in a directory above the challenge
+    /// folder. Named by its `name:` frontmatter, else its file name.
+    OutputStyle,
     /// One MCP server stanza. Hashed, never shown.
     McpServer,
     /// The user-level AGENTS.md or AGENTS.override.md in the Codex home, or
@@ -103,6 +111,8 @@ impl Kind {
             Kind::Skill => "skill",
             Kind::Command => "command",
             Kind::Plugin => "plugin",
+            Kind::Subagent => "subagent",
+            Kind::OutputStyle => "output_style",
             Kind::McpServer => "mcp_server",
             Kind::AgentsMd => "agents_md",
             Kind::ProjectAgentsMd => "project_agents_md",
@@ -406,9 +416,42 @@ impl Scanner<'_> {
             }
         }
 
+        // Subagents and output styles: the user's, then each directory's above
+        // the challenge folder, which Claude Code also loads.
+        for (kind, folder) in CLAUDE_NAMED_FOLDERS {
+            self.claude_named_markdown(kind, &config.join(folder));
+        }
+        for dir in ancestors(&self.roots.challenge_root) {
+            for (kind, folder) in CLAUDE_NAMED_FOLDERS {
+                let project = dir.join(".claude").join(folder);
+                if project != config.join(folder) {
+                    self.claude_named_markdown(kind, &project);
+                }
+            }
+        }
+
         self.claude_plugins(&config.join("plugins").join("installed_plugins.json"));
         let claude_json = self.roots.claude_json.clone();
         self.claude_mcp(&claude_json);
+    }
+
+    /// Every `.md` file under `dir` as one named item: the `name:` in its
+    /// frontmatter, else its file name without `.md`.
+    fn claude_named_markdown(&mut self, kind: Kind, dir: &Path) {
+        for path in walk_files(dir, &mut self.warnings) {
+            if path.extension().is_none_or(|ext| ext != "md") {
+                continue;
+            }
+            let stem = path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let name = fs::read(&path)
+                .ok()
+                .and_then(|bytes| skills::frontmatter_name(&String::from_utf8_lossy(&bytes)))
+                .unwrap_or(stem);
+            self.named_file(Client::Claude, kind, path, name);
+        }
     }
 
     fn is_user_level_claude(&self, path: &Path) -> bool {
@@ -629,7 +672,8 @@ impl Scanner<'_> {
         }
     }
 
-    /// A file item that carries a name (an OpenCode agent's).
+    /// A file item that carries a name (an OpenCode agent's, or a Claude Code
+    /// subagent's or output style's).
     fn named_file(&mut self, client: Client, kind: Kind, path: PathBuf, name: String) {
         match fs::read(&path) {
             Ok(bytes) => {
@@ -1028,6 +1072,13 @@ pub fn parse_jsonc(text: &str) -> Option<serde_json::Value> {
 
 /// The folder itself and every directory above it, lexically and, where it
 /// differs, physically (Claude resolves symlinks before walking).
+/// The Claude Code folders whose files are named items, under the config
+/// directory and under each `.claude/` above the challenge folder.
+const CLAUDE_NAMED_FOLDERS: [(Kind, &str); 2] = [
+    (Kind::Subagent, "agents"),
+    (Kind::OutputStyle, "output-styles"),
+];
+
 fn ancestors(dir: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = dir.ancestors().map(Path::to_path_buf).collect();
     let mut existing = dir;
@@ -1323,6 +1374,15 @@ mod tests {
         );
         write(&h.join(".claude/commands/git/commit.md"), "commit it\n");
         write(
+            &h.join(".claude/agents/reviewer.md"),
+            "---\nname: code-reviewer\ndescription: reviews\n---\nbody\n",
+        );
+        write(&h.join(".claude/output-styles/terse.md"), "Be terse.\n");
+        write(
+            &h.join("daycare/.claude/agents/local.md"),
+            "---\nname: local-helper\n---\n",
+        );
+        write(
             &h.join(".claude/plugins/installed_plugins.json"),
             r#"{"version":2,"plugins":{"fmt@tools":[{"scope":"user","installPath":"/p/fmt","version":"1.0.0","installedAt":"x"}]}}"#,
         );
@@ -1374,6 +1434,9 @@ mod tests {
             (Client::Claude, Kind::Command, Some("git:commit")),
             (Client::Claude, Kind::Plugin, Some("fmt@tools")),
             (Client::Claude, Kind::McpServer, Some("github")),
+            (Client::Claude, Kind::Subagent, Some("code-reviewer")),
+            (Client::Claude, Kind::Subagent, Some("local-helper")),
+            (Client::Claude, Kind::OutputStyle, Some("terse")),
             (Client::Codex, Kind::AgentsMd, None),
             (Client::Codex, Kind::Skill, Some("notes")),
             (Client::Codex, Kind::McpServer, Some("docs")),

@@ -351,7 +351,12 @@ pub fn copy_approved(
         let copy = match item.kind {
             // Used by reference (an OpenCode agent by name, code where it
             // lives), never copied: an inline stanza's file holds other settings.
-            Kind::Plugin | Kind::McpServer | Kind::Agent | Kind::Tool => None,
+            Kind::Plugin
+            | Kind::McpServer
+            | Kind::Agent
+            | Kind::Tool
+            | Kind::Subagent
+            | Kind::OutputStyle => None,
             Kind::Skill => {
                 let name = sanitize_segment(item.name.as_deref().unwrap_or("skill"));
                 let relative = format!("approved/{}/skills/{name}", scope.as_str());
@@ -690,6 +695,8 @@ pub fn pointer_text(
                 }
                 (Kind::Plugin, _, _) => format!("- Plugin `{name}`\n"),
                 (Kind::Agent, _, _) => format!("- OpenCode agent `{name}`\n"),
+                (Kind::Subagent, _, _) => format!("- Subagent `{name}`\n"),
+                (Kind::OutputStyle, _, _) => format!("- Output style `{name}`\n"),
                 (Kind::Tool, _, _) => {
                     format!("- Custom tool `{}`\n", copy.item.path.display())
                 }
